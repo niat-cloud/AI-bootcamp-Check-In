@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { attachDatabasePool } from '@vercel/functions';
 
 const connectionString = process.env.DATABASE_URL;
 if (!connectionString) {
@@ -17,8 +18,13 @@ export const pool = new pg.Pool({
   ssl: useSsl ? { rejectUnauthorized: false } : undefined,
   // Serverless (Vercel) runs many small instances: keep each one to a few connections.
   max: process.env.VERCEL ? 3 : 10,
+  idleTimeoutMillis: process.env.VERCEL ? 5_000 : 10_000,
   options: process.env.DATABASE_SCHEMA ? `-c search_path=${process.env.DATABASE_SCHEMA}` : undefined,
 });
+
+// Keep Vercel instances alive until idle clients close; suspended timers otherwise leave
+// connections occupying the database's client limit even after requests finish.
+if (process.env.VERCEL) attachDatabasePool(pool);
 
 export type Db = pg.Pool | pg.PoolClient;
 
