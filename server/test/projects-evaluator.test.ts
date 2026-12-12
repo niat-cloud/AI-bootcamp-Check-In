@@ -144,5 +144,42 @@ describe('Evaluator AI Configuration', () => {
       expect(c.score).toBe(0);
     }
   });
+
+  it('scores with Claude first, keeps the request small, and records tokens and cost', async () => {
+    process.env.ANTHROPIC_API_KEY = 'test-anthropic-key';
+    process.env.GEMINI_API_KEY = 'test-gemini-key';
+    delete process.env.PROJECT_EVAL_MODEL;
+    const answer = {
+      verdict: 'scored',
+      criteria: ['problem', 'solution', 'experience', 'creativity', 'impact'].map((key) => ({ key, score: 7, reason: 'Seen on the page.' })),
+      summary: 'A bus tracker.', strengths: 'Clear map.', improvements: 'Add alerts.',
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({
+      id: 'msg_test', type: 'message', role: 'assistant', model: 'claude-sonnet-5-5',
+      content: [{ type: 'text', text: JSON.stringify(answer) }],
+      stop_reason: 'end_turn', stop_sequence: null,
+      usage: { input_tokens: 2500, output_tokens: 900, cache_read_input_tokens: 1100, cache_creation_input_tokens: 0 },
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+
+    const result = await evaluateProject(
+      { projectName: 'Bus Tracker', theme: 'Student Life Problem Solver', problemStatement: 'Students miss the bus.', url: 'https://example.com' },
+      { title: 'Bus', text: 'Where is my bus', screenshot: null, rendered: true },
+    );
+
+    // Only Claude was called (it goes first), with the cheap defaults.
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+    expect(String(url)).toContain('/v1/messages');
+    const body = JSON.parse(String(init.body));
+    expect(body.model).toBe('claude-sonnet-5-5');
+    expect(body.max_tokens).toBe(4096);
+    expect(body.output_config.effort).toBe('low');
+    expect(body.system[0].cache_control).toEqual({ type: 'ephemeral' });
+
+    expect(result.total).toBe(35);
+    // 2,500 × $2 + 900 × $10 + 1,100 cached × $0.10, per million tokens.
+    expect(result.usage).toMatchObject({ inputTokens: 2500, outputTokens: 900, cacheReadTokens: 1100, cacheWriteTokens: 0 });
+    expect(result.usage!.costUsd).toBeCloseTo(0.01411, 6);
+  });
 });
 

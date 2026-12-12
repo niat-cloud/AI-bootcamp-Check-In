@@ -250,5 +250,22 @@ describe.skipIf(!url)('College event: no check-in, teams formed at submission (d
     const crusaders = h5.projects.find((p: any) => p.teamName === 'Code Crusaders');
     expect((await admin('DELETE', `/events/${eventId}/projects/${crusaders.id}`)).status).toBe(200);
     expect((await call(null, 'POST', `${page}/projects/rooms/${hall6}/team-name`, { teamName: 'Code Crusaders' })).body.available).toBe(true);
+
+    // AI spending: recorded per evaluation, shown to admins, and scoring stops at the limit (default $10).
+    const owls = overview.rooms.flatMap((r: any) => r.projects).find((p: any) => p.teamName === 'Night Owls');
+    await poolModule.pool.query(
+      `INSERT INTO project_evaluations (submission_id, project_url, rubric_version, max_total, verdict, input_tokens, output_tokens, cost_usd)
+       VALUES ($1, 'https://example.com', 'test', 50, 'error', 3700, 1000, 10.25)`, [owls.id]);
+    const spent = (await admin('GET', `/events/${eventId}/projects`)).body.aiSpend;
+    expect(spent).toMatchObject({ budgetUsd: 10, eventUsd: 10.25, eventCalls: 1, avgInputTokens: 3700, avgOutputTokens: 1000 });
+    expect(spent.totalUsd).toBeGreaterThanOrEqual(10.25);
+    process.env.ANTHROPIC_API_KEY = 'test-key-not-used';
+    try {
+      const stopped = await admin('POST', `/events/${eventId}/projects/evaluate-next`);
+      expect(stopped.status).toBe(409);
+      expect(stopped.body.code).toBe('AI_BUDGET_REACHED');
+    } finally {
+      delete process.env.ANTHROPIC_API_KEY;
+    }
   }, 60_000);
 });
