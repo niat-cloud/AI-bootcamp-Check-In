@@ -4,6 +4,7 @@ import ConfirmButton from '../../components/ConfirmButton';
 import { api, type EventInfo, type LocationInfo, type Room } from '../../lib/api';
 import { PageHeader, statusBadge, useAdmin, useEventHref } from './AdminLayout';
 import { EventLink } from './EventLink';
+import { Halls } from './Halls';
 import { RoomDialog } from './rooms/RoomDialog';
 import type { OverviewRoom } from './rooms/types';
 
@@ -22,6 +23,7 @@ interface FormState {
   locationId: string;
   slug: string;
   checkinEnabled: boolean;
+  submissionMode: 'roster' | 'team_name';
 }
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
@@ -50,6 +52,8 @@ const toForm = (e: EventInfo | null): FormState => ({
   locationId: e?.locationId ? String(e.locationId) : '',
   slug: e?.slug ?? '',
   checkinEnabled: e?.checkinEnabled ?? true,
+  // A new college event starts with the quickest way: halls + team name.
+  submissionMode: e?.submissionMode ?? 'team_name',
 });
 
 const toPayload = (f: FormState) => ({
@@ -66,6 +70,7 @@ const toPayload = (f: FormState) => ({
   // Empty means "use the date"; the server adds -2, -3 … if that link is already taken.
   slug: f.slug.trim().toLowerCase().replace(/^-+|-+$/g, '') || dateSlug(f.date),
   checkinEnabled: f.checkinEnabled,
+  submissionMode: f.submissionMode,
 });
 
 /**
@@ -97,14 +102,22 @@ export default function EventSetup({ create = false }: { create?: boolean }) {
         }}
         onCancel={create ? () => navigate('/admin') : undefined}
       />
-      {current && <Rooms key={current.id} event={current} />}
+      {current && (!current.checkinEnabled && current.submissionMode === 'team_name'
+        ? <Halls key={current.id} event={current} />
+        : <Rooms key={current.id} event={current} />)}
       {current && <StatusActions event={current} onChanged={reload} />}
     </div>
   );
 }
 
 function Lifecycle({ event }: { event: EventInfo }) {
-  const steps = !event.checkinEnabled ? [
+  const steps = !event.checkinEnabled && event.submissionMode === 'team_name' ? [
+    { label: 'Create event', done: true },
+    { label: 'Add halls', done: event.status !== 'draft' },
+    { label: 'Activate', done: event.status !== 'draft' },
+    { label: 'Project submissions', done: event.status === 'completed' },
+    { label: 'Complete', done: event.status === 'completed' },
+  ] : !event.checkinEnabled ? [
     { label: 'Create event', done: true },
     { label: 'Import the college’s list', done: event.status !== 'draft' },
     { label: 'Activate', done: event.status !== 'draft' },
@@ -149,7 +162,7 @@ function EventForm({ event, onSaved, onCancel }: { event: EventInfo | null; onSa
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const chosenLocation = locations.find((l) => String(l.id) === form.locationId);
 
-  const update = (key: keyof FormState, value: string | boolean) => {
+  const update = (key: keyof FormState, value: FormState[keyof FormState]) => {
     const next = { ...form, [key]: value };
     if (key === 'teamSize') {
       const n = Math.min(8, Math.max(2, Number(value) || 0));
@@ -187,7 +200,7 @@ function EventForm({ event, onSaved, onCancel }: { event: EventInfo | null; onSa
       <div className="mt-3 grid gap-3 sm:grid-cols-2" role="radiogroup" aria-label="Kind of event">
         {([
           [true, 'Check-in event', 'Students come from different places. They check in at the venue with their phone number and get a seat and a team.'],
-          [false, 'College event (no check-in)', 'All students come from one college and sit in their own classrooms. Import the college’s list with each student’s classroom; at submission time a team lead adds their teammates.'],
+          [false, 'College event (no check-in)', 'All students come from one college and sit in their own classrooms or halls. No check-in: teams submit their projects from the room they’re in.'],
         ] as const).map(([value, title, text]) => (
           <label key={title} className={`flex cursor-pointer gap-3 rounded-xl p-4 ring-1 transition-colors ${form.checkinEnabled === value
             ? 'bg-niat-pink/40 ring-2 ring-niat-maroon' : 'bg-white ring-niat-line'} ${locked || seatingLocked ? 'cursor-not-allowed opacity-70' : ''}`}>
@@ -200,6 +213,26 @@ function EventForm({ event, onSaved, onCancel }: { event: EventInfo | null; onSa
           </label>
         ))}
       </div>
+
+      {!form.checkinEnabled && <>
+        <h2 className="mt-8 text-lg font-semibold">How teams submit</h2>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2" role="radiogroup" aria-label="How teams submit">
+          {([
+            ['team_name', 'Halls + team name', 'Quickest. No list and no phone numbers. You add the halls (Hall 5, Hall 6 …) and each gets its own QR code. A team scans it, enters its team name (no two teams can use the same name) and submits.'],
+            ['roster', 'College list + phone numbers', 'You import the college’s list with each student’s classroom. A team lead enters their number and picks their teammates from the list, so you know exactly who is in each team.'],
+          ] as const).map(([value, title, text]) => (
+            <label key={value} className={`flex cursor-pointer gap-3 rounded-xl p-4 ring-1 transition-colors ${form.submissionMode === value
+              ? 'bg-niat-pink/40 ring-2 ring-niat-maroon' : 'bg-white ring-niat-line'} ${locked || seatingLocked ? 'cursor-not-allowed opacity-70' : ''}`}>
+              <input type="radio" name="submissionMode" className="mt-1 h-4 w-4 accent-niat-maroon" checked={form.submissionMode === value}
+                disabled={locked || seatingLocked} onChange={() => update('submissionMode', value)} />
+              <span>
+                <span className="block font-semibold text-niat-text">{title}</span>
+                <span className="mt-0.5 block text-sm text-niat-muted">{text}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      </>}
 
       <h2 className="mt-8 text-lg font-semibold">Event details</h2>
       <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -236,19 +269,21 @@ function EventForm({ event, onSaved, onCancel }: { event: EventInfo | null; onSa
         </label>
       </div>
 
+      {(form.checkinEnabled || form.submissionMode === 'roster') && <>
       <h2 className="mt-8 text-lg font-semibold">{form.checkinEnabled ? 'Teams & seating' : 'Teams'}</h2>
       {seatingLocked && <p className="mt-1 text-sm text-amber-700">Team size and seat labels are locked once the event is activated.</p>}
       <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <label>
           <span className="label">{form.checkinEnabled ? 'Team size (seats per table)' : 'Team size (most students per team)'}</span>
           {input('teamSize', { type: 'number', min: 2, max: 8, disabled: locked || seatingLocked })}
-          {!form.checkinEnabled && <span className="mt-1 block text-xs text-niat-muted">The lead plus up to {Math.max(1, Number(form.teamSize) - 1)} teammates.</span>}
+          {!form.checkinEnabled && form.submissionMode === 'roster' && <span className="mt-1 block text-xs text-niat-muted">The lead plus up to {Math.max(1, Number(form.teamSize) - 1)} teammates.</span>}
         </label>
         {form.checkinEnabled && <label><span className="label">Seat labels</span>{input('seatLabels', { disabled: locked || seatingLocked, placeholder: 'A, B, C' })}</label>}
         <label><span className="label">Team name prefix</span>{input('teamNamePrefix', { disabled: locked || seatingLocked })}
           <span className="mt-1 block text-xs text-niat-muted">Shown as “{form.teamNamePrefix || 'Team'} 1, {form.teamNamePrefix || 'Team'} 2 …”</span>
         </label>
       </div>
+      </>}
 
       {form.checkinEnabled && <>
       <h2 className="mt-8 text-lg font-semibold">Smart allocation</h2>
@@ -438,7 +473,20 @@ function StatusActions({ event, onChanged }: { event: EventInfo; onChanged: () =
   return (
     <div className="card">
       <h2 className="text-lg font-semibold">Event status</h2>
-      {event.status === 'draft' && !event.checkinEnabled && (
+      {event.status === 'draft' && !event.checkinEnabled && event.submissionMode === 'team_name' && (
+        <>
+          <p className="mt-1 text-sm text-niat-muted">
+            Activating opens the project page. There’s no check-in and no student list: put each hall’s QR code on its screen.
+            When you open submissions for a hall (Projects page), each team scans the QR, enters its team name and submits.
+          </p>
+          <div className="mt-4">
+            <ConfirmButton className="btn-success" confirmText="Activate this event and open the project page?" onConfirm={() => run('activate')}>
+              Activate Event
+            </ConfirmButton>
+          </div>
+        </>
+      )}
+      {event.status === 'draft' && !event.checkinEnabled && event.submissionMode !== 'team_name' && (
         <>
           <p className="mt-1 text-sm text-niat-muted">
             Activating opens the project page. There’s no check-in: students are on the college’s list with their classroom.

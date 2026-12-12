@@ -18,7 +18,7 @@ const actorOf = (req: Request) => adminOf(req).email;
 
 projectsRouter.get('/projects', async (req, res) => {
   const event = await loadEvent(eventIdOf(req));
-  res.json(await projectsOverview(event.id, event.teamNamePrefix, event.checkinEnabled === false));
+  res.json(await projectsOverview(event.id, event.teamNamePrefix, event.checkinEnabled === false, event.checkinEnabled === false && event.submissionMode === 'team_name'));
 });
 
 /** Open or close submissions for one room (or every room). deadlineMinutes: null clears the deadline. */
@@ -82,14 +82,15 @@ const AWARD_LABEL: Record<string, string> = { winner: 'Winner', runner_up: 'Runn
 
 projectsRouter.get('/projects/export', async (req, res) => {
   const event = await loadEvent(eventIdOf(req));
-  const overview = await projectsOverview(event.id, event.teamNamePrefix, event.checkinEnabled === false);
+  const named = event.checkinEnabled === false && event.submissionMode === 'team_name';
+  const overview = await projectsOverview(event.id, event.teamNamePrefix, event.checkinEnabled === false, named);
   const criteria = overview.rubric.criteria;
   const data = overview.rooms.flatMap((room) => room.projects.map((p) => ({
     Room: room.name,
     Rank: p.rank ?? '',
     Award: p.award ? AWARD_LABEL[p.award] : '',
-    Team: `${event.teamNamePrefix} ${p.teamNumber}`,
-    'Team Name': p.teamName ?? '',
+    // Halls by team name: the team's own name is its only name.
+    ...named ? { Team: p.teamName ?? '' } : { Team: `${event.teamNamePrefix} ${p.teamNumber}`, 'Team Name': p.teamName ?? '' },
     Members: p.members.join(', '),
     Project: p.projectName,
     Theme: p.theme,

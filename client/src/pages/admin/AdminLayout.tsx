@@ -168,6 +168,8 @@ function workspaceSections(user: AdminUser, pendingAdmins: number): NavSection[]
 function eventSections(event: EventInfo): NavSection[] {
   const base = `/admin/events/${event.id}`;
   const college = !event.checkinEnabled;
+  // Halls by team name: no list to import and no students to manage; halls are set up in Event Setup.
+  const named = college && event.submissionMode === 'team_name';
   return [
     {
       title: 'This event',
@@ -176,17 +178,17 @@ function eventSections(event: EventInfo): NavSection[] {
         { to: `${base}/setup`, label: 'Event Setup', icon: icons.setup },
       ],
     },
-    {
+    ...named ? [] : [{
       title: 'People',
       items: [
         { to: `${base}/participants`, label: college ? 'Students' : 'Participants', icon: icons.participants },
         { to: `${base}/import`, label: college ? 'Import college list' : 'Import Participants', icon: icons.import },
       ],
-    },
+    }],
     {
       title: 'During the event',
       items: [
-        { to: `${base}/teams`, label: college ? 'Classrooms & Teams' : 'Rooms & Teams', icon: icons.teams },
+        ...named ? [] : [{ to: `${base}/teams`, label: college ? 'Classrooms & Teams' : 'Rooms & Teams', icon: icons.teams }],
         { to: `${base}/projects`, label: 'Projects', icon: icons.projects },
       ],
     },

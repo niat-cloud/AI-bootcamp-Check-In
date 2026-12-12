@@ -90,7 +90,9 @@ export function EventLink({ event }: { event: EventInfo }) {
           <h2 className="text-lg font-semibold">{college ? 'Project submission link' : 'Student check-in link'}</h2>
           <p className="mt-1 text-sm text-niat-muted">
             {college
-              ? 'Share it (or show the QR) in the classrooms at submission time. Each team’s lead opens it, adds their teammates and submits the project. For one classroom’s own QR, use Projects → Show QR on screen.'
+              ? event.submissionMode === 'team_name'
+                ? 'This link asks teams to pick their hall first. Each hall’s own QR code (in Halls below) skips that step, so use those in the halls.'
+                : 'Share it (or show the QR) in the classrooms at submission time. Each team’s lead opens it, adds their teammates and submits the project. For one classroom’s own QR, use Projects → Show QR on screen.'
               : 'Print the QR code at the entrance. Students scan it, enter their phone number, confirm their details and get their seat.'}
             {event.status === 'draft' && (college ? ' The page opens once you activate the event.' : ' The page shows "check-in opens soon" until you activate the event.')}
           </p>

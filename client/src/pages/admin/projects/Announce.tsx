@@ -34,7 +34,7 @@ function Confetti({ count }: { count: number }) {
  * Full-screen winner announcement for the classroom projector: a title card, then 2nd runner-up,
  * runner-up and winner, one click (or Space / →) at a time. ← goes back, Esc closes.
  */
-export function Announce({ room, prefix, onClose }: { room: ProjectRoom; prefix: string; onClose: () => void }) {
+export function Announce({ room, prefix, named = false, onClose }: { room: ProjectRoom; prefix: string; named?: boolean; onClose: () => void }) {
   const reveals = ORDER
     .map((o) => ({ ...o, project: room.projects.find((p) => p.award === o.award) }))
     .filter((r): r is typeof r & { project: Project } => Boolean(r.project));
@@ -80,9 +80,9 @@ export function Announce({ room, prefix, onClose }: { room: ProjectRoom; prefix:
           </div>
           <div className="animate-seat-pop mt-4 text-[clamp(4rem,10vw,8rem)] leading-none" aria-hidden>{current.medal}</div>
           <h1 className="animate-seat-pop mt-4 text-[clamp(2.75rem,7.5vw,6.5rem)] font-extrabold leading-none tracking-tight">
-            {prefix} {current.project.teamNumber}
+            {named && current.project.teamName ? current.project.teamName : `${prefix} ${current.project.teamNumber}`}
           </h1>
-          {current.project.teamName && (
+          {current.project.teamName && !named && (
             <p className="animate-fade-up mt-3 text-[clamp(1.5rem,3.6vw,3rem)] font-extrabold">“{current.project.teamName}”</p>
           )}
           <p className="animate-fade-up mt-5 text-[clamp(1.5rem,3.2vw,2.75rem)] font-extrabold text-niat-maroon">{current.project.projectName}</p>
