@@ -3,7 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import ConfirmButton from '../../components/ConfirmButton';
 import { classLabel, GRADE_LABEL, LUNCH_LABEL, STREAM_LABEL, type Grade, type Lunch, type Stream } from '../../lib/answers';
 import { api, formatTime, type ApiError } from '../../lib/api';
-import { NoEvent, PageHeader, useAdmin } from './AdminLayout';
+import { NoEvent, PageHeader, useAdmin, useEventHref } from './AdminLayout';
 import { Avatar, formatPhone, Icons } from './kit';
 
 interface ParticipantRow {
@@ -42,6 +42,7 @@ const FILTERS = [
 ];
 
 export default function Participants() {
+  const href = useEventHref();
   const { event } = useAdmin();
   // The dashboard links here with ?filter=checked_in and the like.
   const [params, setParams] = useSearchParams();
@@ -137,7 +138,7 @@ export default function Participants() {
         title="Participants"
         badge={data && <span className="rounded-full bg-stone-200/70 px-2 py-0.5 text-xs font-semibold text-niat-muted tabular-nums">{data.total.toLocaleString('en-IN')}</span>}
         subtitle="Everyone registered for this event. Search by name, phone, school, team (“17”) or seat (“17B”)."
-        actions={<Link to="/admin/export" className="btn-secondary h-9 px-3 text-sm">Export</Link>}
+        actions={<Link to={href('export')} className="btn-secondary h-9 px-3 text-sm">Export</Link>}
       />
 
       {/* Toolbar: stays in view while scrolling a long list. */}

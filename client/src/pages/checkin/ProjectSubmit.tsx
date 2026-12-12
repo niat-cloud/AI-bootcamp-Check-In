@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { api, ApiError } from '../../lib/api';
 import { atLeast } from '../../lib/device';
@@ -15,6 +15,28 @@ interface PublicRoom {
   status: RoomStatus;
   deadline: string | null;
   teams: { id: number; teamNumber: number; name: string; members: number; submitted: boolean }[];
+  /** College events: students on the list in this classroom, how many are in a submitted team, the team size. */
+  students?: number;
+  inTeams?: number;
+  teamSize?: number;
+}
+
+/** College events: the team lead, once their number is confirmed. */
+interface Lead {
+  id: number;
+  name: string;
+  teamSize: number;
+  roomStatus: RoomStatus;
+  deadline: string | null;
+  themes: string[];
+}
+
+interface Classmate {
+  id: number;
+  name: string;
+  /** Last four digits only, e.g. ••••••3210. */
+  phone: string;
+  inTeam: boolean;
 }
 
 interface Submission {
@@ -53,7 +75,11 @@ type Screen =
   | { kind: 'team'; info: TeamInfo }
   | { kind: 'verify'; info: TeamInfo; memberId: number }
   | { kind: 'form'; info: TeamInfo; memberId: number; phone: string }
-  | { kind: 'done'; info: TeamInfo };
+  | { kind: 'done'; info: TeamInfo }
+  // College events (no check-in): classroom → lead's number → teammates → the same form.
+  | { kind: 'lead'; roomId: number }
+  | { kind: 'teammates'; roomId: number; lead: Lead; phone: string; chosen: Classmate[] }
+  | { kind: 'collegeForm'; roomId: number; lead: Lead; phone: string; chosen: Classmate[] };
 
 // This phone remembers its team, so reopening the page goes straight back to it.
 const teamKey = (path: string) => `aibootcamp.project.${path}`;
@@ -135,6 +161,9 @@ const closedText = (status: RoomStatus) => status === 'not_open'
  * The page instructors show on the classroom screen at build time, e.g. /hyderabad/18-oct-2026/project:
  * room → team → "who's submitting?" → project details and link → submitted.
  * A room-specific QR code adds ?room=ID and skips the room step.
+ *
+ * A college event has no check-in, so there are no teams until they submit: room → the team lead's number →
+ * the lead adds their teammates from the classroom's list → project details and link → submitted.
  */
 export default function ProjectSubmit() {
   const { location = '', slug = '' } = useParams();
@@ -144,13 +173,15 @@ export default function ProjectSubmit() {
   const presetRoom = Number(search.get('room')) || null;
 
   const [rooms, setRooms] = useState<PublicRoom[] | null>(null);
+  const [college, setCollege] = useState(false);
   const [loadError, setLoadError] = useState<ApiError | null>(null);
   const [screen, setScreen] = useState<Screen>({ kind: 'loading' });
   const [error, setError] = useState<string | null>(null);
 
   const loadRooms = useCallback(async () => {
-    const data = await api<{ rooms: PublicRoom[] }>(`${base}/projects`);
+    const data = await api<{ rooms: PublicRoom[]; college?: boolean }>(`${base}/projects`);
     setRooms(data.rooms);
+    setCollege(Boolean(data.college));
     return data.rooms;
   }, [base]);
 
@@ -171,10 +202,10 @@ export default function ProjectSubmit() {
         await openTeam(saved);
         return;
       }
-      const preset = list.find((r) => r.id === presetRoom);
-      if (preset) setScreen({ kind: 'teams', roomId: preset.id });
-      else if (list.length === 1) setScreen({ kind: 'teams', roomId: list[0]!.id });
-      else setScreen({ kind: 'rooms' });
+      const preset = list.find((r) => r.id === presetRoom) ?? (list.length === 1 ? list[0] : undefined);
+      // A college room's list carries its student count; a check-in room's doesn't.
+      const roomStep = list.some((r) => r.students !== undefined) ? 'lead' : 'teams';
+      setScreen(preset ? { kind: roomStep, roomId: preset.id } : { kind: 'rooms' });
     } catch (err) {
       setLoadError(err as ApiError);
     }
@@ -185,8 +216,19 @@ export default function ProjectSubmit() {
   const backToTeams = async (roomName?: string) => {
     forgetTeam(path);
     const list = await loadRooms().catch(() => rooms ?? []);
-    const room = list.find((r) => r.name === roomName) ?? list.find((r) => r.id === presetRoom);
-    setScreen(room ? { kind: 'teams', roomId: room.id } : list.length === 1 ? { kind: 'teams', roomId: list[0]!.id } : { kind: 'rooms' });
+    const room = list.find((r) => r.name === roomName) ?? list.find((r) => r.id === presetRoom) ?? (list.length === 1 ? list[0] : undefined);
+    setScreen(room ? { kind: college ? 'lead' : 'teams', roomId: room.id } : { kind: 'rooms' });
+  };
+
+  /** The lead's number is confirmed: on to their team (already submitted) or to adding teammates. */
+  const onLead = async (roomId: number, phone: string) => {
+    const result = await atLeast(api<{ teamId: number | null; lead: { id: number; name: string } | null } & Omit<Lead, 'id' | 'name'>>(
+      `${base}/projects/rooms/${roomId}/lead`, { body: { phone } }), 500);
+    if (result.teamId) return openTeam(result.teamId);
+    setScreen({
+      kind: 'teammates', roomId, phone, chosen: [],
+      lead: { ...result.lead!, teamSize: result.teamSize, roomStatus: result.roomStatus, deadline: result.deadline, themes: result.themes },
+    });
   };
 
   if (loadError) {
@@ -209,16 +251,19 @@ export default function ProjectSubmit() {
     case 'rooms':
       return (
         <CheckinShell footer="help">
-          <Header title="Which room are you in?" text="Choose the room your team is sitting in." />
+          <Header title={college ? 'Which classroom are you in?' : 'Which room are you in?'}
+            text={college ? 'Choose the classroom you’re sitting in.' : 'Choose the room your team is sitting in.'} />
           <div className="mt-6 space-y-3 pb-4">
             {(rooms ?? []).map((room, i) => (
-              <button key={room.id} type="button" onClick={() => setScreen({ kind: 'teams', roomId: room.id })}
+              <button key={room.id} type="button" onClick={() => setScreen({ kind: college ? 'lead' : 'teams', roomId: room.id })}
                 className="checkin-glass checkin-enter flex w-full items-center justify-between px-5 py-4 text-left"
                 style={{ '--i': i + 1 } as React.CSSProperties}>
                 <span>
                   <span className="block text-lg font-extrabold">{room.name}</span>
                   <span className="text-sm text-[var(--checkin-muted)]">
-                    {room.teams.filter((t) => t.submitted).length} of {room.teams.length} teams submitted
+                    {college
+                      ? `${room.teams.length} team${room.teams.length === 1 ? '' : 's'} submitted · ${room.inTeams ?? 0} of ${room.students ?? 0} students`
+                      : `${room.teams.filter((t) => t.submitted).length} of ${room.teams.length} teams submitted`}
                   </span>
                 </span>
                 <span aria-hidden className="text-xl text-[var(--checkin-maroon)]">→</span>
@@ -301,7 +346,284 @@ export default function ProjectSubmit() {
           <DoneStep info={screen.info} />
         </CheckinShell>
       );
+
+    case 'lead': {
+      const room = rooms?.find((r) => r.id === screen.roomId);
+      if (!room) return null;
+      return (
+        <CheckinShell footer="entry">
+          <LeadStep room={room} onLead={(phone) => onLead(room.id, phone)}
+            onChangeRoom={(rooms?.length ?? 0) > 1 ? () => setScreen({ kind: 'rooms' }) : undefined} />
+        </CheckinShell>
+      );
+    }
+
+    case 'teammates': {
+      const room = rooms?.find((r) => r.id === screen.roomId);
+      return (
+        <CheckinShell footer="help">
+          <TeammatesStep base={base} roomId={screen.roomId} roomName={room?.name ?? ''} lead={screen.lead} phone={screen.phone}
+            initial={screen.chosen}
+            onBack={() => setScreen({ kind: 'lead', roomId: screen.roomId })}
+            onDone={(chosen) => setScreen({ ...screen, kind: 'collegeForm', chosen })} />
+        </CheckinShell>
+      );
+    }
+
+    case 'collegeForm': {
+      const room = rooms?.find((r) => r.id === screen.roomId);
+      const { lead, chosen } = screen;
+      // The form and review screens are the check-in event's, given the team being formed.
+      const info: TeamInfo = {
+        team: { id: 0, teamNumber: 0, name: 'Your team', room: room?.name ?? '' },
+        roomStatus: lead.roomStatus,
+        deadline: lead.deadline,
+        members: [{ id: lead.id, name: lead.name, seat: '' }, ...chosen.map((c) => ({ id: c.id, name: c.name, seat: '' }))],
+        submission: null,
+        themes: lead.themes,
+      };
+      return (
+        <CheckinShell footer="help">
+          <FormStep info={info} memberId={lead.id}
+            extraRows={[['Team members', info.members.map((m) => m.name).join(', ')]]}
+            onBack={() => setScreen({ ...screen, kind: 'teammates' })}
+            onSubmit={async (form) => {
+              const result = await atLeast(api<TeamInfo & { teamId: number }>(`${base}/projects/rooms/${screen.roomId}/submit`, {
+                body: { ...form, phone: screen.phone, memberIds: chosen.map((c) => c.id) },
+              }), 900);
+              rememberTeam(path, result.teamId);
+              setScreen({ kind: 'done', info: result });
+            }}
+            onAlreadySubmitted={() => onLead(screen.roomId, screen.phone).catch(() => setScreen({ kind: 'lead', roomId: screen.roomId }))} />
+        </CheckinShell>
+      );
+    }
   }
+}
+
+/**
+ * College events, step 1: one student per team, the lead, enters their own number. It must be on the
+ * college's list in this classroom. A lead whose team has already submitted sees that submission.
+ */
+function LeadStep({ room, onLead, onChangeRoom }: {
+  room: PublicRoom;
+  onLead: (phone: string) => Promise<void>;
+  onChangeRoom?: () => void;
+}) {
+  const [phone, setPhone] = useState('');
+  const [error, setError] = useState<ApiError | null>(null);
+  const [busy, setBusy] = useState(false);
+  const open = room.status === 'open';
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    if (!normalizePhone(phone)) {
+      setError(new ApiError(400, 'INVALID_PHONE', 'Enter a valid 10-digit mobile number.'));
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await onLead(normalizePhone(phone)!);
+    } catch (err) {
+      setError(err as ApiError);
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="pb-4">
+      <Header title={room.name} text="One person submits for the whole team: the team lead." />
+      {open ? <Deadline deadline={room.deadline} /> : <CheckinNotice>{closedText(room.status)}</CheckinNotice>}
+      <div className="checkin-glass checkin-enter mt-4 p-4 text-left text-[15px] leading-relaxed" style={{ '--i': 1 } as React.CSSProperties}>
+        <p className="font-extrabold">How it works</p>
+        <ol className="mt-1.5 list-decimal space-y-1 pl-5 text-[var(--checkin-muted)]">
+          <li>The team lead enters their own mobile number.</li>
+          <li>They add their {room.teamSize ? room.teamSize - 1 : ''} teammates from this classroom.</li>
+          <li>They fill in the project and submit. Done!</li>
+        </ol>
+      </div>
+      <form onSubmit={submit} noValidate className="checkin-enter mt-5" style={{ '--i': 2 } as React.CSSProperties}>
+        <CheckinField label="Team lead’s mobile number" prefix="+91" type="tel" inputMode="numeric" autoComplete="tel-national" maxLength={14}
+          placeholder="98765 43210" value={phone} enterKeyHint="go"
+          onChange={(e: React.ChangeEvent<HTMLInputElement>) => { setPhone(typedPhone(e.target.value)); setError(null); }}
+          error={error && error.code !== 'WRONG_ROOM' ? (error.status === 0 ? 'No connection. Check your internet and try again.' : error.message) : undefined}
+          hint={error ? undefined : digitsHint(phone) ?? 'The number your college has for you.'} />
+        {error?.code === 'WRONG_ROOM' && (
+          <CheckinNotice action={onChangeRoom && <button type="button" onClick={onChangeRoom} className="checkin-link px-2 py-1 text-sm">Change classroom</button>}>
+            {error.message}
+          </CheckinNotice>
+        )}
+        <div className="mt-5 space-y-2 text-center">
+          <CheckinButton type="submit" loading={busy} loadingLabel="Checking">Continue</CheckinButton>
+          {onChangeRoom && <button type="button" onClick={onChangeRoom} disabled={busy} className="checkin-link px-2 py-2 text-sm">Change classroom</button>}
+        </div>
+      </form>
+    </div>
+  );
+}
+
+/** "Rahul", "rahul k", "3210" or a full mobile number: what the lead typed to find a classmate. */
+const matches = (c: Classmate, q: string) => {
+  const digits = q.replace(/\D/g, '');
+  if (digits && digits.length <= 4) return c.phone.endsWith(digits) || c.phone.slice(-4).includes(digits);
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  return words.every((w) => c.name.toLowerCase().includes(w));
+};
+
+/**
+ * College events, step 2: the lead picks their teammates from the classroom's list, by name or number.
+ * Classmates already in a submitted team can't be picked. The team can be smaller than the team size,
+ * after a reminder.
+ */
+function TeammatesStep({ base, roomId, roomName, lead, phone, initial, onBack, onDone }: {
+  base: string;
+  roomId: number;
+  roomName: string;
+  lead: Lead;
+  phone: string;
+  initial: Classmate[];
+  onBack: () => void;
+  onDone: (chosen: Classmate[]) => void;
+}) {
+  const [classmates, setClassmates] = useState<Classmate[] | null>(null);
+  const [chosen, setChosen] = useState<Classmate[]>(initial);
+  const [query, setQuery] = useState('');
+  const [exact, setExact] = useState<Classmate[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [confirmSmall, setConfirmSmall] = useState(false);
+  const needed = lead.teamSize - 1;
+  const full = chosen.length >= needed;
+  const open = lead.roomStatus === 'open';
+
+  const load = useCallback(() => {
+    setError(null);
+    api<Classmate[]>(`${base}/projects/rooms/${roomId}/classmates`, { body: { phone } })
+      .then(setClassmates)
+      .catch((err) => setError((err as ApiError).status === 0 ? 'No connection. Check your internet and try again.' : (err as ApiError).message));
+  }, [base, roomId, phone]);
+  useEffect(load, [load]);
+
+  // A full 10-digit number is looked up exactly (the list only shows the last four digits).
+  const fullNumber = normalizePhone(query);
+  useEffect(() => {
+    setExact(null);
+    if (!fullNumber) return;
+    let live = true;
+    api<Classmate[]>(`${base}/projects/rooms/${roomId}/classmates`, { body: { phone, q: fullNumber } })
+      .then((r) => { if (live) setExact(r); })
+      .catch(() => { if (live) setExact([]); });
+    return () => { live = false; };
+  }, [base, roomId, phone, fullNumber]);
+
+  const chosenIds = new Set(chosen.map((c) => c.id));
+  const results = useMemo(() => {
+    if (fullNumber) return exact ?? [];
+    const list = classmates ?? [];
+    // With nothing typed, show who can still be added; while searching, also who's taken, so the lead knows why.
+    return query.trim() ? list.filter((c) => matches(c, query.trim())) : list.filter((c) => !c.inTeam);
+  }, [classmates, exact, fullNumber, query]);
+
+  const add = (c: Classmate) => {
+    if (full || c.inTeam || chosenIds.has(c.id)) return;
+    setChosen([...chosen, c]);
+    setQuery('');
+    setConfirmSmall(false);
+  };
+  const remove = (id: number) => { setChosen(chosen.filter((c) => c.id !== id)); setConfirmSmall(false); };
+
+  const next = () => {
+    if (chosen.length < needed && !confirmSmall) {
+      setConfirmSmall(true);
+      return;
+    }
+    onDone(chosen);
+  };
+
+  return (
+    <div className="pb-4">
+      <Header title="Add your teammates" text={`${roomName} · Teams of ${lead.teamSize}: you and ${needed} classmates.`} />
+      {open ? <Deadline deadline={lead.deadline} /> : <CheckinNotice>{closedText(lead.roomStatus)}</CheckinNotice>}
+
+      <div className="checkin-glass checkin-enter mt-4 p-4 text-left" style={{ '--i': 1 } as React.CSSProperties}>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-extrabold">Your team</h2>
+          <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold tabular-nums ${full ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200' : 'bg-white/90 ring-1 ring-[var(--checkin-line)]'}`}>
+            {chosen.length + 1} of {lead.teamSize}
+          </span>
+        </div>
+        <ul className="mt-2.5 space-y-1.5">
+          <li className="flex min-h-11 items-center gap-3 rounded-xl bg-[var(--checkin-maroon)] px-3 py-2 text-white">
+            <span className="flex-1 text-[15px] font-bold">{lead.name}</span>
+            <span className="text-xs font-bold uppercase tracking-wide text-white/80">Lead (you)</span>
+          </li>
+          {chosen.map((c) => (
+            <li key={c.id} className="flex min-h-11 items-center gap-3 rounded-xl bg-white/90 px-3 py-2 ring-1 ring-[var(--checkin-line)]">
+              <span className="flex-1">
+                <span className="block text-[15px] font-bold">{c.name}</span>
+                <span className="font-mono text-xs text-[var(--checkin-muted)]">{c.phone}</span>
+              </span>
+              <button type="button" onClick={() => remove(c.id)} aria-label={`Remove ${c.name}`}
+                className="grid h-9 w-9 place-items-center rounded-full text-lg font-bold text-[var(--checkin-maroon)] hover:bg-[var(--checkin-blush)]">×</button>
+            </li>
+          ))}
+          {Array.from({ length: Math.max(0, needed - chosen.length) }, (_, i) => (
+            <li key={`empty-${i}`} className="flex min-h-11 items-center rounded-xl border border-dashed border-[var(--checkin-line)] px-3 py-2 text-sm text-[var(--checkin-muted)]">
+              Teammate {chosen.length + i + 2}
+            </li>
+          ))}
+        </ul>
+      </div>
+
+      {!full && open && (
+        <div className="checkin-enter mt-4" style={{ '--i': 2 } as React.CSSProperties}>
+          <CheckinField label="Find a classmate" type="search" value={query} autoComplete="off" autoCapitalize="words" spellCheck={false}
+            placeholder="Name, or their mobile number" enterKeyHint="search"
+            onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQuery(e.target.value)}
+            hint="Type part of a name, the last 4 digits, or the full number." />
+          <div className="mt-3 max-h-[46vh] space-y-1.5 overflow-y-auto pb-1" aria-live="polite">
+            {classmates === null && !error && <p className="py-3 text-center text-sm text-[var(--checkin-muted)]">Loading your classmates…</p>}
+            {classmates !== null && results.length === 0 && (
+              <p className="py-3 text-center text-sm text-[var(--checkin-muted)]">
+                {fullNumber && exact === null ? 'Looking up that number…'
+                  : query.trim() ? 'No classmate in this classroom matches. Check the spelling or try their number.'
+                    : 'Everyone else in this classroom is already in a team.'}
+              </p>
+            )}
+            {results.map((c) => {
+              const picked = chosenIds.has(c.id);
+              return (
+                <button key={c.id} type="button" onClick={() => add(c)} disabled={c.inTeam || picked}
+                  className="flex min-h-14 w-full items-center gap-3 rounded-2xl bg-white/90 px-4 py-2.5 text-left ring-1 ring-[var(--checkin-line)] transition-transform enabled:active:scale-[0.98] disabled:opacity-55">
+                  <span className="flex-1">
+                    <span className="block text-[16px] font-bold">{c.name}</span>
+                    <span className="font-mono text-xs text-[var(--checkin-muted)]">{c.phone}</span>
+                  </span>
+                  <span className={`text-sm font-extrabold ${c.inTeam || picked ? 'text-[var(--checkin-muted)]' : 'text-[var(--checkin-maroon)]'}`}>
+                    {c.inTeam ? 'In a team' : picked ? 'Added' : '+ Add'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {error && <CheckinNotice action={<button type="button" onClick={load} className="checkin-link px-2 py-1 text-sm">Try again</button>}>{error}</CheckinNotice>}
+      {confirmSmall && (
+        <CheckinNotice>
+          Teams are of {lead.teamSize}. You’ve added {chosen.length} teammate{chosen.length === 1 ? '' : 's'}. Add the rest, or continue if your team really is smaller.
+        </CheckinNotice>
+      )}
+      <div className="mt-5 space-y-2 text-center">
+        <CheckinButton type="button" onClick={next} disabled={!open}>
+          {confirmSmall ? `Continue with ${chosen.length + 1} member${chosen.length ? 's' : ''}` : 'Continue to project details'}
+        </CheckinButton>
+        <button type="button" onClick={onBack} className="checkin-link px-2 py-2 text-sm">Not the lead? Go back</button>
+      </div>
+    </div>
+  );
 }
 
 /**
@@ -480,9 +802,11 @@ const CHECKS = [
  * Two steps on one screen: fill in the details, then review everything and tick the final checks.
  * The answers stay in place when going back from the review, or when the link check fails.
  */
-function FormStep({ info, memberId, onBack, onSubmit, onAlreadySubmitted }: {
+function FormStep({ info, memberId, extraRows = [], onBack, onSubmit, onAlreadySubmitted }: {
   info: TeamInfo;
   memberId: number;
+  /** More lines for the review, e.g. the members of a college team being formed. */
+  extraRows?: [string, string][];
   onBack: () => void;
   onSubmit: (form: Form) => Promise<void>;
   onAlreadySubmitted: () => void;
@@ -541,6 +865,7 @@ function FormStep({ info, memberId, onBack, onSubmit, onAlreadySubmitted }: {
     const rows: [string, string][] = [
       ['Team', `${info.team.name} · ${info.team.room}`],
       ['Submitted by', member?.name ?? ''],
+      ...extraRows,
       ['Team name', form.teamName.trim()],
       ['Project name', form.projectName.trim()],
       ['Theme', form.theme],

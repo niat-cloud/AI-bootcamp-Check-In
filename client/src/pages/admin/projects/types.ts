@@ -65,6 +65,9 @@ export interface ProjectRoom {
   lateCount: number;
   evaluatedCount: number;
   missing: { teamId: number; teamNumber: number; members: string[] }[];
+  /** College events: students on the list in this classroom, and the ones not yet in a submitted team. */
+  students?: number;
+  notInTeam?: string[];
   projects: Project[];
 }
 
@@ -73,6 +76,8 @@ export interface ProjectsOverview {
   rubric: { version: string; maxTotal: number; criteria: { key: string; label: string; max: number }[] };
   teamNamePrefix: string;
   queue: { pending: number; evaluating: number; failed: number };
+  /** A college event (no check-in): teams are formed when they submit. */
+  college?: boolean;
   rooms: ProjectRoom[];
 }
 

@@ -6,8 +6,11 @@ import { signClaim, verifyClaim } from '../lib/auth.js';
 import { AppError } from '../lib/errors.js';
 import { maskPhone } from '../lib/phone.js';
 import { clientIp, rateLimiter } from '../lib/rateLimit.js';
-import { detailsInput, eventNotActiveError, registerAndSeat, requirePhone } from '../services/checkin.js';
-import { memberInput, publicRooms, publicTeam, submissionInput, submitProject, verifyMember } from '../services/projects.js';
+import { detailsInput, eventNotActiveError, noCheckinError, registerAndSeat, requirePhone } from '../services/checkin.js';
+import {
+  collegeClassmates, collegeLead, collegeSubmissionInput, memberInput, publicRooms, publicTeam, submissionInput,
+  submitCollegeProject, submitProject, verifyMember,
+} from '../services/projects.js';
 import { getAssignment } from '../services/seating.js';
 
 /**
@@ -62,7 +65,7 @@ async function findEvent(req: Request) {
   const { location, slug } = req.params as Record<string, string>;
   const { rows: [event] } = await pool.query(
     `SELECT e.id, e.name, e.event_date AS "date", e.event_time AS "time", e.status,
-       e.team_name_prefix AS "teamNamePrefix", l.name AS "locationName", l.city, l.state
+       e.team_name_prefix AS "teamNamePrefix", e.checkin_enabled AS "checkinEnabled", l.name AS "locationName", l.city, l.state
      FROM events e JOIN locations l ON l.id = e.location_id
      WHERE l.slug = $1 AND e.slug = $2`,
     [String(location).toLowerCase(), String(slug).toLowerCase()],
@@ -90,6 +93,7 @@ publicRouter.post('/events/:location/:slug/lookup', async (req, res) => {
   const { phone: raw, ref } = z.object({ phone: z.string().trim().max(20).optional(), ref: z.string().max(300).optional() }).parse(req.body);
   lookupLimit(clientIp(req));
   const event = await findActiveEvent(req);
+  if (!event.checkinEnabled) throw noCheckinError();
   const phone = ref ? await phoneFromClaim(ref, event.id) : requirePhone(raw ?? '');
 
   const { rows: [row] } = await pool.query(
@@ -164,7 +168,8 @@ publicRouter.post('/events/:location/:slug/checkin', async (req, res) => {
 /** Rooms and their teams, with which teams have already submitted. */
 publicRouter.get('/events/:location/:slug/projects', async (req, res) => {
   const event = await findActiveEvent(req);
-  res.json({ rooms: await publicRooms(event.id, event.teamNamePrefix) });
+  const college = !event.checkinEnabled;
+  res.json({ college, rooms: await publicRooms(event.id, event.teamNamePrefix, college) });
 });
 
 /** One team: its members (so students can check it's theirs) and its submission so far. */
@@ -189,4 +194,39 @@ publicRouter.post('/events/:location/:slug/projects/teams/:teamId', async (req, 
   const teamId = Number(req.params.teamId);
   const result = await submitProject(event.id, teamId, v);
   res.json({ ...result, ...(await publicTeam(event.id, teamId)) });
+});
+
+// ---- College events (no check-in): the team lead forms the team from their classmates when submitting ----
+
+async function findCollegeEvent(req: Request) {
+  const event = await findActiveEvent(req);
+  if (event.checkinEnabled) throw new AppError(404, 'NOT_FOUND', 'Not found');
+  return event;
+}
+
+const leadInput = z.object({ phone: z.string().trim().min(1, 'Enter your mobile number').max(20) });
+
+/** The lead enters their own number: on the list and in this classroom? Already in a team? */
+publicRouter.post('/events/:location/:slug/projects/rooms/:roomId/lead', async (req, res) => {
+  const { phone } = leadInput.parse(req.body);
+  lookupLimit(clientIp(req));
+  const event = await findCollegeEvent(req);
+  res.json(await collegeLead(event.id, Number(req.params.roomId), phone));
+});
+
+/** The lead's classmates to add as teammates (q: a full mobile number finds just that classmate). */
+publicRouter.post('/events/:location/:slug/projects/rooms/:roomId/classmates', async (req, res) => {
+  const { phone, q } = leadInput.extend({ q: z.string().trim().max(20).optional() }).parse(req.body);
+  lookupLimit(clientIp(req));
+  const event = await findCollegeEvent(req);
+  res.json(await collegeClassmates(event.id, Number(req.params.roomId), phone, q));
+});
+
+/** Creates the team (lead + teammates) and saves its one project. */
+publicRouter.post('/events/:location/:slug/projects/rooms/:roomId/submit', async (req, res) => {
+  const v = collegeSubmissionInput.parse(req.body);
+  submitLimit(clientIp(req));
+  const event = await findCollegeEvent(req);
+  const result = await submitCollegeProject(event.id, Number(req.params.roomId), v);
+  res.json({ ...result, ...(await publicTeam(event.id, result.teamId)) });
 });

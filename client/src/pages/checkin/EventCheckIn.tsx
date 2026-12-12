@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { Navigate, useParams } from 'react-router-dom';
 import { api, ApiError, type SeatAssignment } from '../../lib/api';
 import {
   classLabel, GRADE_OPTIONS, hasStream, LUNCH_LABEL, LUNCH_OPTIONS, STREAM_OPTIONS, type Answers, type Grade, type Lunch, type Stream,
@@ -19,6 +19,8 @@ interface PublicEvent {
   date: string;
   time: string;
   status: 'draft' | 'active' | 'completed';
+  /** false: a college event with no check-in. Its link goes straight to the project page. */
+  checkinEnabled?: boolean;
   locationName: string;
   city: string;
   state: string;
@@ -227,6 +229,8 @@ export default function EventCheckIn() {
   if (!event) {
     return <CheckinShell footer="none"><Seeker message="Getting things ready…" /></CheckinShell>;
   }
+
+  if (event.checkinEnabled === false) return <Navigate to={`/${location}/${slug}/project`} replace />;
 
   if (event.status !== 'active') {
     return (

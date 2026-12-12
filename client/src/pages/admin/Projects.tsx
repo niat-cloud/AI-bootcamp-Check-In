@@ -169,7 +169,9 @@ function RoomPanel({ room, data, eventId, prefix, canPresent, onPresent, onAnnou
         <div className="mr-auto">
           <div className="font-bold">{room.name}: submissions {STATUS_LABEL[room.status].toLowerCase()}</div>
           <div className="text-sm text-niat-muted">
-            {room.submittedCount}/{room.teamCount} teams · {room.lateCount} late
+            {data.college
+              ? `${room.submittedCount} teams submitted · ${(room.students ?? 0) - (room.notInTeam?.length ?? 0)} of ${room.students ?? 0} students in a team`
+              : `${room.submittedCount}/${room.teamCount} teams`} · {room.lateCount} late
             {room.deadline && ` · deadline ${clock(room.deadline)}${room.deadlinePassed ? ' (passed)' : ''}`}
             {locked && ' · results locked'}
           </div>
@@ -201,6 +203,18 @@ function RoomPanel({ room, data, eventId, prefix, canPresent, onPresent, onAnnou
               <span key={t.teamId} className="rounded-xl bg-niat-pink px-3 py-1.5 text-sm" title={t.members.join(', ')}>
                 <b>{prefix} {t.teamNumber}</b> <span className="text-niat-muted">{t.members.map((m) => m.split(' ')[0]).join(', ')}</span>
               </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {data.college && (room.notInTeam?.length ?? 0) > 0 && (
+        <div className="card">
+          <h3 className="font-bold">Not in a team yet ({room.notInTeam!.length})</h3>
+          <p className="text-sm text-niat-muted">These students haven’t been added to a team that submitted. Ask their team lead to submit, or remind them to join a team.</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {room.notInTeam!.map((name, i) => (
+              <span key={`${name}-${i}`} className="rounded-xl bg-niat-pink px-3 py-1.5 text-sm">{name}</span>
             ))}
           </div>
         </div>

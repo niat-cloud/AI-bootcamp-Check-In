@@ -1,3 +1,4 @@
+import { useEventHref } from '../AdminLayout';
 import { Link } from 'react-router-dom';
 import { GRADE_OPTIONS, STREAM_OPTIONS } from '../../../lib/answers';
 import { pct, plural, type AnswerCounts, type DashboardData } from './data';
@@ -5,6 +6,7 @@ import { Card, Empty, PageLink } from './ui';
 
 /** Lunch for the kitchen: veg and non-veg among everyone who has arrived, live. */
 export function LunchCard({ data, className = '' }: { data: DashboardData; className?: string }) {
+  const href = useEventHref();
   const { counts, notAnswered } = data.answers.lunch;
   const veg = counts.veg ?? 0;
   const nonVeg = counts.non_veg ?? 0;
@@ -12,7 +14,7 @@ export function LunchCard({ data, className = '' }: { data: DashboardData; class
   return (
     <Card title="Lunch" className={className}
       subtitle={total ? `${plural(total, 'meal')} so far, from everyone who checked in` : 'Students choose Veg or Non-veg when they check in'}
-      actions={total > 0 && <PageLink to="/admin/participants?filter=veg">Who chose what</PageLink>}>
+      actions={total > 0 && <PageLink to={href('participants?filter=veg')}>Who chose what</PageLink>}>
       {total === 0 && notAnswered === 0 ? <Empty>No one has checked in yet.</Empty> : (
         <div>
           <dl className="space-y-2">
@@ -65,6 +67,7 @@ export function ClassCard({ data }: { data: DashboardData }) {
 function Bars({ title, counts, options, param }: {
   title: string; counts: AnswerCounts; options: { value: string; label: string }[]; param: string;
 }) {
+  const href = useEventHref();
   const max = Math.max(1, ...Object.values(counts.counts));
   const total = Object.values(counts.counts).reduce((a, b) => a + b, 0);
   return (
@@ -75,7 +78,7 @@ function Bars({ title, counts, options, param }: {
           const n = counts.counts[o.value] ?? 0;
           return (
             <li key={o.value}>
-              <Link to={`/admin/participants?${param}=${o.value}`} className="group block">
+              <Link to={href(`participants?${param}=${o.value}`)} className="group block">
                 <span className="flex items-baseline justify-between gap-3 text-sm">
                   <span className="font-medium text-niat-text group-hover:text-niat-maroon">{o.label}</span>
                   <span className="text-niat-muted tabular-nums"><strong className="font-semibold text-niat-text">{n}</strong> · {pct(n, total)}%</span>

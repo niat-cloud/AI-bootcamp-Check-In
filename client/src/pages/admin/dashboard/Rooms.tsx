@@ -1,11 +1,13 @@
+import { useEventHref } from '../AdminLayout';
 import { duration, minutesSince, pct, plural, type DashboardData } from './data';
 import { Card, Empty, PageLink } from './ui';
 
 /** Seats used per room, in the order rooms fill. */
 export function RoomCapacity({ data, className = '' }: { data: DashboardData; className?: string }) {
+  const href = useEventHref();
   return (
     <Card title="Rooms" subtitle="Seats used in each room. Rooms fill in priority order." className={className}
-      actions={<PageLink to="/admin/teams">Rooms & Teams</PageLink>}>
+      actions={<PageLink to={href('teams')}>Rooms & Teams</PageLink>}>
       {data.rooms.length === 0 ? (
         <Empty>No rooms yet. Add them in Event Setup.</Empty>
       ) : (
@@ -42,11 +44,12 @@ export function RoomCapacity({ data, className = '' }: { data: DashboardData; cl
 
 /** People who arrived while every seat was taken, longest wait first. */
 export function WaitingList({ data, now, className = '' }: { data: DashboardData; now: number; className?: string }) {
+  const href = useEventHref();
   const { waiting } = data.stats;
   return (
     <Card title="Waiting for a seat" className={className}
       subtitle={waiting > 0 ? `${plural(waiting, 'person', 'people')} arrived with no free seat` : 'People who arrive when every seat is taken appear here'}
-      actions={waiting > 0 && <PageLink to="/admin/teams">Add seats</PageLink>}>
+      actions={waiting > 0 && <PageLink to={href('teams')}>Add seats</PageLink>}>
       {waiting === 0 ? (
         <Empty>No one is waiting. Everyone who arrived has a seat.</Empty>
       ) : (

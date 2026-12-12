@@ -78,6 +78,10 @@ export async function searchEvent(eventId: number, rawQuery: string) {
  * them a seat — all in one transaction, so two taps can never produce two registrations.
  * `rejectIfRegistered` is the gate's walk-in form: an existing registration must be found by search instead.
  */
+/** A college event has no check-in: students are on the college's list and go straight to the project page. */
+export const noCheckinError = () => new AppError(409, 'NO_CHECKIN',
+  'This event has no check-in. Your instructor will share the project submission link when it’s time to submit.');
+
 export async function registerAndSeat(
   eventId: number,
   v: DetailsInput,
@@ -99,7 +103,8 @@ export async function registerAndSeat(
     // key), and the seat allocation below then asks for FOR UPDATE on the same row: two walk-ins at the same
     // moment would each hold the light lock and wait for the other, a deadlock. Locking up front makes every
     // check-in queue on one lock in one order. Found by demo/loadtest.ts (ARCH-ITEM-4.3).
-    await client.query('SELECT id FROM events WHERE id = $1 FOR UPDATE', [eventId]);
+    const { rows: [locked] } = await client.query('SELECT checkin_enabled FROM events WHERE id = $1 FOR UPDATE', [eventId]);
+    if (locked && !locked.checkin_enabled) throw noCheckinError();
     const { rows: [existing] } = await client.query(
       `SELECT p.id, p.name, p.parent_phone, p.parent_name, ep.id AS ep_id
        FROM participants p LEFT JOIN event_participants ep ON ep.participant_id = p.id AND ep.event_id = $2

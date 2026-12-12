@@ -18,7 +18,7 @@ const actorOf = (req: Request) => adminOf(req).email;
 
 projectsRouter.get('/projects', async (req, res) => {
   const event = await loadEvent(eventIdOf(req));
-  res.json(await projectsOverview(event.id, event.teamNamePrefix));
+  res.json(await projectsOverview(event.id, event.teamNamePrefix, event.checkinEnabled === false));
 });
 
 /** Open or close submissions for one room (or every room). deadlineMinutes: null clears the deadline. */
@@ -82,7 +82,7 @@ const AWARD_LABEL: Record<string, string> = { winner: 'Winner', runner_up: 'Runn
 
 projectsRouter.get('/projects/export', async (req, res) => {
   const event = await loadEvent(eventIdOf(req));
-  const overview = await projectsOverview(event.id, event.teamNamePrefix);
+  const overview = await projectsOverview(event.id, event.teamNamePrefix, event.checkinEnabled === false);
   const criteria = overview.rubric.criteria;
   const data = overview.rooms.flatMap((room) => room.projects.map((p) => ({
     Room: room.name,
