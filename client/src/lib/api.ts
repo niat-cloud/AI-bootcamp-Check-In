@@ -167,6 +167,8 @@ export interface EventInfo {
   poolFillThreshold: number;
   /** false: a college event. No check-in; students come from the college's list with their classroom. */
   checkinEnabled: boolean;
+  /** College events: 'roster' (college list + team lead adds teammates) or 'team_name' (halls + team name). */
+  submissionMode: 'roster' | 'team_name';
   participantCount?: number;
   checkedInCount?: number;
   locationId: number | null;

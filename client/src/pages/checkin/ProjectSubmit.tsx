@@ -19,6 +19,16 @@ interface PublicRoom {
   students?: number;
   inTeams?: number;
   teamSize?: number;
+  /** College events by team name: how many teams have submitted in this hall. */
+  submitted?: number;
+}
+
+/** College events by team name: the team's name, once it's known to be free, and what the form needs. */
+interface NamedTeam {
+  teamName: string;
+  roomStatus: RoomStatus;
+  deadline: string | null;
+  themes: string[];
 }
 
 /** College events: the team lead, once their number is confirmed. */
@@ -79,7 +89,10 @@ type Screen =
   // College events (no check-in): classroom → lead's number → teammates → the same form.
   | { kind: 'lead'; roomId: number }
   | { kind: 'teammates'; roomId: number; lead: Lead; phone: string; chosen: Classmate[] }
-  | { kind: 'collegeForm'; roomId: number; lead: Lead; phone: string; chosen: Classmate[] };
+  | { kind: 'collegeForm'; roomId: number; lead: Lead; phone: string; chosen: Classmate[] }
+  // College events by team name (no list, no phone numbers): hall → team name → the same form.
+  | { kind: 'teamName'; roomId: number; initial?: string }
+  | { kind: 'namedForm'; roomId: number; team: NamedTeam };
 
 // This phone remembers its team, so reopening the page goes straight back to it.
 const teamKey = (path: string) => `aibootcamp.project.${path}`;
@@ -164,6 +177,7 @@ const closedText = (status: RoomStatus) => status === 'not_open'
  *
  * A college event has no check-in, so there are no teams until they submit: room → the team lead's number →
  * the lead adds their teammates from the classroom's list → project details and link → submitted.
+ * Or, if the admin chose "team name" for it: hall (each hall's QR skips this) → team name → project → submitted.
  */
 export default function ProjectSubmit() {
   const { location = '', slug = '' } = useParams();
@@ -174,15 +188,17 @@ export default function ProjectSubmit() {
 
   const [rooms, setRooms] = useState<PublicRoom[] | null>(null);
   const [college, setCollege] = useState(false);
+  const [teamNameMode, setTeamNameMode] = useState(false);
   const [loadError, setLoadError] = useState<ApiError | null>(null);
   const [screen, setScreen] = useState<Screen>({ kind: 'loading' });
   const [error, setError] = useState<string | null>(null);
 
   const loadRooms = useCallback(async () => {
-    const data = await api<{ rooms: PublicRoom[]; college?: boolean }>(`${base}/projects`);
+    const data = await api<{ rooms: PublicRoom[]; college?: boolean; teamNameMode?: boolean }>(`${base}/projects`);
     setRooms(data.rooms);
     setCollege(Boolean(data.college));
-    return data.rooms;
+    setTeamNameMode(Boolean(data.teamNameMode));
+    return { rooms: data.rooms, teamNameMode: Boolean(data.teamNameMode) };
   }, [base]);
 
   const openTeam = useCallback(async (teamId: number) => {
@@ -196,15 +212,15 @@ export default function ProjectSubmit() {
     setLoadError(null);
     setScreen({ kind: 'loading' });
     try {
-      const list = await loadRooms();
+      const { rooms: list, teamNameMode: named } = await loadRooms();
       const saved = recallTeam(path);
-      if (saved && list.some((r) => r.teams.some((t) => t.id === saved))) {
+      if (!named && saved && list.some((r) => r.teams.some((t) => t.id === saved))) {
         await openTeam(saved);
         return;
       }
       const preset = list.find((r) => r.id === presetRoom) ?? (list.length === 1 ? list[0] : undefined);
       // A college room's list carries its student count; a check-in room's doesn't.
-      const roomStep = list.some((r) => r.students !== undefined) ? 'lead' : 'teams';
+      const roomStep = named ? 'teamName' : list.some((r) => r.students !== undefined) ? 'lead' : 'teams';
       setScreen(preset ? { kind: roomStep, roomId: preset.id } : { kind: 'rooms' });
     } catch (err) {
       setLoadError(err as ApiError);
@@ -215,9 +231,22 @@ export default function ProjectSubmit() {
 
   const backToTeams = async (roomName?: string) => {
     forgetTeam(path);
-    const list = await loadRooms().catch(() => rooms ?? []);
+    const list = await loadRooms().then((d) => d.rooms).catch(() => rooms ?? []);
     const room = list.find((r) => r.name === roomName) ?? list.find((r) => r.id === presetRoom) ?? (list.length === 1 ? list[0] : undefined);
-    setScreen(room ? { kind: college ? 'lead' : 'teams', roomId: room.id } : { kind: 'rooms' });
+    setScreen(room ? { kind: roomStep, roomId: room.id } : { kind: 'rooms' });
+  };
+
+  const roomStep = teamNameMode ? 'teamName' as const : college ? 'lead' as const : 'teams' as const;
+
+  /** The team's name is free in this event: on to the project form. */
+  const onTeamName = async (roomId: number, teamName: string) => {
+    const result = await atLeast(api<NamedTeam & { available: boolean }>(
+      `${base}/projects/rooms/${roomId}/team-name`, { body: { teamName } }), 400);
+    if (!result.available) {
+      throw new ApiError(409, 'TEAM_NAME_TAKEN',
+        `A team called “${result.teamName}” has already submitted. If that’s your team, you’re done. Otherwise pick a different name.`);
+    }
+    setScreen({ kind: 'namedForm', roomId, team: result });
   };
 
   /** The lead's number is confirmed: on to their team (already submitted) or to adding teammates. */
@@ -251,17 +280,19 @@ export default function ProjectSubmit() {
     case 'rooms':
       return (
         <CheckinShell footer="help">
-          <Header title={college ? 'Which classroom are you in?' : 'Which room are you in?'}
-            text={college ? 'Choose the classroom you’re sitting in.' : 'Choose the room your team is sitting in.'} />
+          <Header title={teamNameMode ? 'Which hall are you in?' : college ? 'Which classroom are you in?' : 'Which room are you in?'}
+            text={teamNameMode ? 'Choose the hall your team is sitting in.' : college ? 'Choose the classroom you’re sitting in.' : 'Choose the room your team is sitting in.'} />
           <div className="mt-6 space-y-3 pb-4">
             {(rooms ?? []).map((room, i) => (
-              <button key={room.id} type="button" onClick={() => setScreen({ kind: college ? 'lead' : 'teams', roomId: room.id })}
+              <button key={room.id} type="button" onClick={() => setScreen({ kind: roomStep, roomId: room.id })}
                 className="checkin-glass checkin-enter flex w-full items-center justify-between px-5 py-4 text-left"
                 style={{ '--i': i + 1 } as React.CSSProperties}>
                 <span>
                   <span className="block text-lg font-extrabold">{room.name}</span>
                   <span className="text-sm text-[var(--checkin-muted)]">
-                    {college
+                    {teamNameMode
+                      ? `${room.submitted ?? 0} team${room.submitted === 1 ? '' : 's'} submitted`
+                      : college
                       ? `${room.teams.length} team${room.teams.length === 1 ? '' : 's'} submitted · ${room.inTeams ?? 0} of ${room.students ?? 0} students`
                       : `${room.teams.filter((t) => t.submitted).length} of ${room.teams.length} teams submitted`}
                   </span>
@@ -347,6 +378,54 @@ export default function ProjectSubmit() {
         </CheckinShell>
       );
 
+    case 'teamName': {
+      const room = rooms?.find((r) => r.id === screen.roomId);
+      if (!room) return null;
+      return (
+        <CheckinShell footer="entry">
+          <TeamNameStep room={room} initial={screen.initial} onTeamName={(name) => onTeamName(room.id, name)}
+            onChangeRoom={(rooms?.length ?? 0) > 1 ? () => setScreen({ kind: 'rooms' }) : undefined} />
+        </CheckinShell>
+      );
+    }
+
+    case 'namedForm': {
+      const room = rooms?.find((r) => r.id === screen.roomId);
+      const { team } = screen;
+      const roomName = room?.name ?? '';
+      const info: TeamInfo = {
+        team: { id: 0, teamNumber: 0, name: team.teamName, room: roomName },
+        roomStatus: team.roomStatus,
+        deadline: team.deadline,
+        members: [],
+        submission: null,
+        themes: team.themes,
+      };
+      return (
+        <CheckinShell footer="help">
+          <FormStep info={info} memberId={0} lockedTeamName={team.teamName}
+            onBack={() => setScreen({ kind: 'teamName', roomId: screen.roomId, initial: team.teamName })}
+            onSubmit={async (form) => {
+              const result = await atLeast(api<{ teamId: number; teamName: string; roomName: string; late: boolean }>(
+                `${base}/projects/rooms/${screen.roomId}/team-submit`, { body: form }), 900);
+              const now = new Date().toISOString();
+              setScreen({
+                kind: 'done',
+                info: {
+                  ...info,
+                  team: { ...info.team, id: result.teamId, name: result.teamName, room: result.roomName },
+                  submission: {
+                    teamName: null, projectName: form.projectName, theme: form.theme, problemStatement: form.problemStatement,
+                    projectUrl: form.projectUrl, submittedAt: now, updatedAt: now, isLate: result.late, submittedBy: null,
+                  },
+                },
+              });
+            }}
+            onAlreadySubmitted={() => setScreen({ kind: 'teamName', roomId: screen.roomId, initial: team.teamName })} />
+        </CheckinShell>
+      );
+    }
+
     case 'lead': {
       const room = rooms?.find((r) => r.id === screen.roomId);
       if (!room) return null;
@@ -399,6 +478,65 @@ export default function ProjectSubmit() {
       );
     }
   }
+}
+
+/**
+ * College events by team name, step 1: the team's name. No phone number and no list; the name just has to
+ * be one no other team in the event has submitted under.
+ */
+function TeamNameStep({ room, initial = '', onTeamName, onChangeRoom }: {
+  room: PublicRoom;
+  initial?: string;
+  onTeamName: (teamName: string) => Promise<void>;
+  onChangeRoom?: () => void;
+}) {
+  const [name, setName] = useState(initial);
+  const [error, setError] = useState<ApiError | null>(null);
+  const [busy, setBusy] = useState(false);
+  const open = room.status === 'open';
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    const teamName = name.trim().replace(/\s+/g, ' ');
+    if (teamName.length < 2) {
+      setError(new ApiError(400, 'VALIDATION', 'Enter your team’s name.'));
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await onTeamName(teamName);
+    } catch (err) {
+      setError(err as ApiError);
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="pb-4">
+      <Header title={room.name} text="One person submits for the whole team." />
+      {open ? <Deadline deadline={room.deadline} /> : <CheckinNotice>{closedText(room.status)}</CheckinNotice>}
+      <div className="checkin-glass checkin-enter mt-4 p-4 text-left text-[15px] leading-relaxed" style={{ '--i': 1 } as React.CSSProperties}>
+        <p className="font-extrabold">How it works</p>
+        <ol className="mt-1.5 list-decimal space-y-1 pl-5 text-[var(--checkin-muted)]">
+          <li>Enter your team’s name.</li>
+          <li>Fill in your project: the problem it solves and its link.</li>
+          <li>Submit. Done!</li>
+        </ol>
+      </div>
+      <form onSubmit={submit} noValidate className="checkin-enter mt-5" style={{ '--i': 2 } as React.CSSProperties}>
+        <CheckinField label="Team name" value={name} maxLength={60} placeholder="e.g. Code Crusaders" autoCapitalize="words" enterKeyHint="go"
+          onChange={(e: React.ChangeEvent<HTMLInputElement>) => { setName(e.target.value); setError(null); }}
+          error={error ? (error.status === 0 ? 'No connection. Check your internet and try again.' : error.message) : undefined}
+          hint={error ? undefined : 'Every team needs a different name. You can’t change it after submitting.'} />
+        <div className="mt-5 space-y-2 text-center">
+          <CheckinButton type="submit" loading={busy} loadingLabel="Checking the name" disabled={!open} className="disabled:opacity-50">Continue</CheckinButton>
+          {onChangeRoom && <button type="button" onClick={onChangeRoom} disabled={busy} className="checkin-link px-2 py-2 text-sm">Change hall</button>}
+        </div>
+      </form>
+    </div>
+  );
 }
 
 /**
@@ -802,16 +940,18 @@ const CHECKS = [
  * Two steps on one screen: fill in the details, then review everything and tick the final checks.
  * The answers stay in place when going back from the review, or when the link check fails.
  */
-function FormStep({ info, memberId, extraRows = [], onBack, onSubmit, onAlreadySubmitted }: {
+function FormStep({ info, memberId, extraRows = [], lockedTeamName, onBack, onSubmit, onAlreadySubmitted }: {
   info: TeamInfo;
   memberId: number;
+  /** The team name was already given (college events by team name): don't ask for it again. */
+  lockedTeamName?: string;
   /** More lines for the review, e.g. the members of a college team being formed. */
   extraRows?: [string, string][];
   onBack: () => void;
   onSubmit: (form: Form) => Promise<void>;
   onAlreadySubmitted: () => void;
 }) {
-  const [form, setForm] = useState<Form>({ teamName: '', projectName: '', theme: '', problemStatement: '', projectUrl: '' });
+  const [form, setForm] = useState<Form>({ teamName: lockedTeamName ?? '', projectName: '', theme: '', problemStatement: '', projectUrl: '' });
   const [errors, setErrors] = useState<Partial<Record<keyof Form, string>>>({});
   const [serverError, setServerError] = useState<string | null>(null);
   const [reviewing, setReviewing] = useState(false);
@@ -822,6 +962,8 @@ function FormStep({ info, memberId, extraRows = [], onBack, onSubmit, onAlreadyS
     setForm({ ...form, [key]: value });
     if (errors[key]) setErrors({ ...errors, [key]: undefined });
   };
+  // Question numbers: one fewer when the team name was asked on the screen before.
+  const n = (i: number) => (lockedTeamName ? i - 1 : i);
   const url = form.projectUrl.trim();
   const linkHref = /^https?:\/\//i.test(url) ? url : `https://${url}`;
 
@@ -850,7 +992,10 @@ function FormStep({ info, memberId, extraRows = [], onBack, onSubmit, onAlreadyS
     } catch (err) {
       const apiErr = err as ApiError;
       setBusy(false);
-      if (apiErr.code === 'ALREADY_SUBMITTED') return onAlreadySubmitted();
+      if (apiErr.code === 'ALREADY_SUBMITTED' || apiErr.code === 'TEAM_NAME_TAKEN') {
+        if (lockedTeamName && apiErr.code === 'TEAM_NAME_TAKEN') { setServerError(apiErr.message); return; }
+        return onAlreadySubmitted();
+      }
       if (apiErr.code === 'INVALID_PROJECT_LINK') {
         // Back to the form with the link highlighted; nothing was saved.
         setReviewing(false);
@@ -862,15 +1007,15 @@ function FormStep({ info, memberId, extraRows = [], onBack, onSubmit, onAlreadyS
   };
 
   if (reviewing) {
-    const rows: [string, string][] = [
-      ['Team', `${info.team.name} · ${info.team.room}`],
+    const rows = ([
+      lockedTeamName ? ['Hall', info.team.room] : ['Team', `${info.team.name} · ${info.team.room}`],
       ['Submitted by', member?.name ?? ''],
       ...extraRows,
       ['Team name', form.teamName.trim()],
       ['Project name', form.projectName.trim()],
       ['Theme', form.theme],
       ['Problem', form.problemStatement.trim()],
-    ];
+    ] as [string, string][]).filter(([, value]) => value);
     return (
       <div className="pb-4">
         <Header title="Check before you submit" text="This is final. Once you submit, your team can’t change it." />
@@ -926,15 +1071,15 @@ function FormStep({ info, memberId, extraRows = [], onBack, onSubmit, onAlreadyS
       <Deadline deadline={info.deadline} />
       <OneChance className="mt-4" />
       <form onSubmit={review} noValidate className="checkin-glass checkin-enter mt-4 space-y-5 p-5" style={{ '--i': 1 } as React.CSSProperties}>
-        <CheckinField label="1. Team name" value={form.teamName} maxLength={60} error={errors.teamName}
+        {!lockedTeamName && <CheckinField label="1. Team name" value={form.teamName} maxLength={60} error={errors.teamName}
           placeholder="e.g. Code Crusaders"
-          onChange={(e: React.ChangeEvent<HTMLInputElement>) => set('teamName')(e.target.value)} autoCapitalize="words" enterKeyHint="next" />
+          onChange={(e: React.ChangeEvent<HTMLInputElement>) => set('teamName')(e.target.value)} autoCapitalize="words" enterKeyHint="next" />}
 
-        <CheckinField label="2. Project name" value={form.projectName} maxLength={80} error={errors.projectName}
+        <CheckinField label={`${n(2)}. Project name`} value={form.projectName} maxLength={80} error={errors.projectName}
           onChange={(e: React.ChangeEvent<HTMLInputElement>) => set('projectName')(e.target.value)} autoCapitalize="words" enterKeyHint="next" />
 
         <fieldset className="text-left">
-          <legend className="mb-1.5 block pl-1 text-[13px] font-bold text-[var(--checkin-ink)]">3. Theme</legend>
+          <legend className="mb-1.5 block pl-1 text-[13px] font-bold text-[var(--checkin-ink)]">{n(3)}. Theme</legend>
           <div className="space-y-2">
             {info.themes.map((theme) => (
               <label key={theme} className={`flex min-h-14 cursor-pointer items-center gap-3 rounded-2xl px-4 py-3 transition-colors ${form.theme === theme
@@ -948,10 +1093,10 @@ function FormStep({ info, memberId, extraRows = [], onBack, onSubmit, onAlreadyS
           {errors.theme && <p className="mt-1.5 pl-1 text-[13px] font-semibold text-[var(--checkin-maroon)]">{errors.theme}</p>}
         </fieldset>
 
-        <TextArea label="4. What problem does it solve?" value={form.problemStatement} onChange={set('problemStatement')} maxLength={600}
+        <TextArea label={`${n(4)}. What problem does it solve?`} value={form.problemStatement} onChange={set('problemStatement')} maxLength={600}
           error={errors.problemStatement} hint="Who has this problem, and how does your app help them?" />
 
-        <CheckinField label="5. Published project link" type="url" inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+        <CheckinField label={`${n(5)}. Published project link`} type="url" inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false}
           placeholder="your-app.lovable.app" value={form.projectUrl} maxLength={500} error={errors.projectUrl}
           hint="In Lovable, click Publish and copy the link that ends in .lovable.app. Not the editor link."
           onChange={(e: React.ChangeEvent<HTMLInputElement>) => set('projectUrl')(e.target.value)} enterKeyHint="done" />

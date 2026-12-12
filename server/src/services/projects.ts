@@ -43,7 +43,7 @@ const ACTIVE_TEAMS = `
 
 // ---- Student side ----
 
-export async function publicRooms(eventId: number, prefix: string, college = false) {
+export async function publicRooms(eventId: number, prefix: string, college = false, teamName = false) {
   const { rows } = await pool.query(
     `SELECT r.id AS room_id, r.name AS room, r.projects_status, r.projects_deadline,
        t.id AS team_id, t.team_number, ps.id IS NOT NULL AS submitted,
@@ -71,12 +71,20 @@ export async function publicRooms(eventId: number, prefix: string, college = fal
     // are the ones that submit, and each shows how many of its students are in a team so far.
     const { rows: counts } = await pool.query(
       `SELECT r.id, COALESCE(r.team_size, e.team_size) AS team_size,
-         COUNT(ep.id)::int AS students, COUNT(ep.team_id)::int AS in_teams
+         COUNT(ep.id)::int AS students, COUNT(ep.team_id)::int AS in_teams,
+         (SELECT COUNT(*)::int FROM project_submissions ps WHERE ps.room_id = r.id) AS submitted
        FROM rooms r JOIN events e ON e.id = r.event_id
        LEFT JOIN event_participants ep ON ep.room_id = r.id AND ep.event_id = r.event_id
        WHERE r.event_id = $1 AND r.is_active GROUP BY r.id, e.team_size`,
       [eventId],
     );
+    if (teamName) {
+      // Halls: no list. Every active hall takes submissions; show how many teams are in so far.
+      return [...rooms.values()].map((room) => {
+        const c = byRoomOf(counts).get(room.id);
+        return { ...room, teamSize: c?.team_size ?? 0, students: 0, inTeams: 0, submitted: c?.submitted ?? 0 };
+      });
+    }
     const byRoom = new Map(counts.map((c) => [c.id, c]));
     return [...rooms.values()]
       .map((room) => {
@@ -88,6 +96,8 @@ export async function publicRooms(eventId: number, prefix: string, college = fal
   // Rooms without seated teams have nothing to submit.
   return [...rooms.values()].filter((room) => room.teams.length);
 }
+
+const byRoomOf = <T extends { id: number }>(rows: T[]) => new Map(rows.map((r) => [r.id, r]));
 
 async function loadTeam(eventId: number, teamId: number) {
   const { rows: [team] } = await pool.query(
@@ -347,6 +357,79 @@ export async function submitCollegeProject(eventId: number, roomId: number, v: C
   });
 }
 
+// ---- College events by team name: no list, no phone numbers. Each hall has a QR code; a team enters its name ----
+
+export const teamNameInput = z.object({
+  teamName: z.string().trim().min(2, 'Enter your team’s name').max(60),
+});
+export const teamNameSubmissionInput = submissionInput.omit({ memberId: true, phone: true });
+export type TeamNameSubmissionInput = z.infer<typeof teamNameSubmissionInput>;
+
+/** "Team  Alpha " and "team alpha" are the same name: spaces squeezed, case ignored. */
+const nameKey = (name: string) => name.trim().replace(/\s+/g, ' ').toLowerCase();
+const NAME_KEY_SQL = `lower(regexp_replace(btrim(team_name), '\\s+', ' ', 'g'))`;
+
+async function teamNameTaken(db: Db, eventId: number, teamName: string) {
+  const { rows: [hit] } = await db.query<{ room: string }>(
+    `SELECT r.name AS room FROM project_submissions ps JOIN rooms r ON r.id = ps.room_id
+     WHERE ps.event_id = $1 AND ${NAME_KEY_SQL.replace('team_name', 'ps.team_name')} = $2 LIMIT 1`,
+    [eventId, nameKey(teamName)],
+  );
+  return hit ?? null;
+}
+
+const teamNameTakenError = (name: string) => new AppError(409, 'TEAM_NAME_TAKEN',
+  `A team called “${name.trim()}” has already submitted. If that’s your team, you’re done. Otherwise pick a different name.`);
+
+/** Step 1: the team's name. Free in this event? Also returns what the form needs for this hall. */
+export async function checkTeamName(eventId: number, roomId: number, teamName: string) {
+  const room = await collegeRoom(pool, eventId, roomId);
+  const taken = await teamNameTaken(pool, eventId, teamName);
+  return {
+    available: !taken,
+    teamName: teamName.trim().replace(/\s+/g, ' '),
+    roomStatus: room.projects_status,
+    deadline: room.projects_deadline,
+    themes: PROJECT_THEMES,
+  };
+}
+
+/**
+ * Saves a project under the team's name, creating the team in that hall (numbered after the hall's last team,
+ * with no members). The event row is locked so two teams typing the same name in different halls at the
+ * same moment can't both get it: the second is told to pick another.
+ */
+export async function submitTeamNameProject(eventId: number, roomId: number, v: TeamNameSubmissionInput) {
+  const url = normalizeProjectUrl(v.projectUrl);
+  const teamName = v.teamName.trim().replace(/\s+/g, ' ');
+  const room = await collegeRoom(pool, eventId, roomId);
+  if (room.projects_status !== 'open') throw closedError(room.projects_status);
+  if (await teamNameTaken(pool, eventId, teamName)) throw teamNameTakenError(teamName);
+  await assertReachable(url);
+
+  return withTransaction(async (client) => {
+    await client.query('SELECT id FROM events WHERE id = $1 FOR UPDATE', [eventId]);
+    const room = await collegeRoom(client, eventId, roomId, true);
+    if (room.projects_status !== 'open') throw closedError(room.projects_status);
+    if (await teamNameTaken(client, eventId, teamName)) throw teamNameTakenError(teamName);
+
+    const late = room.projects_deadline !== null && new Date(room.projects_deadline).getTime() < Date.now();
+    const { rows: [{ next }] } = await client.query(
+      'SELECT COALESCE(MAX(team_number), 0)::int + 1 AS next FROM teams WHERE room_id = $1', [roomId]);
+    const { rows: [team] } = await client.query(
+      'INSERT INTO teams (event_id, room_id, team_number, capacity) VALUES ($1, $2, $3, $4) RETURNING id',
+      [eventId, roomId, next, room.team_size],
+    );
+    await client.query(
+      `INSERT INTO project_submissions (event_id, room_id, team_id, project_name, theme, problem_statement, project_url, submitted_by, is_late, team_name)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, $8, $9)`,
+      [eventId, roomId, team.id, v.projectName, v.theme, v.problemStatement, url, late, teamName],
+    );
+    await logAllocation(client, eventId, 'team_name.submitted', { roomId, teamId: team.id, teamNumber: next, teamName });
+    return { teamId: team.id as number, teamName, roomName: room.name, late };
+  });
+}
+
 // ---- AI evaluation queue ----
 
 const MAX_ATTEMPTS = 3;
@@ -482,7 +565,7 @@ function rankRoom(projects: ProjectRow[]) {
     || new Date(a.submittedAt).getTime() - new Date(b.submittedAt).getTime());
 }
 
-export async function projectsOverview(eventId: number, prefix: string, college = false) {
+export async function projectsOverview(eventId: number, prefix: string, college = false, teamName = false) {
   const [{ rows: rooms }, { rows: teams }, { rows: subs }, { rows: roster }] = await Promise.all([
     pool.query<{ id: number; name: string; status: ProjectsStatus; deadline: string | null; resultsLockedAt: string | null }>(
       `SELECT id, name, projects_status AS status, projects_deadline AS deadline, results_locked_at AS "resultsLockedAt"
@@ -499,7 +582,7 @@ export async function projectsOverview(eventId: number, prefix: string, college 
       [eventId],
     ),
     pool.query(
-      `SELECT ps.*, sp.name AS submitted_by_name,
+      `SELECT ps.*, sp.name AS submitted_by_name, (SELECT t.team_number FROM teams t WHERE t.id = ps.team_id) AS team_number,
          ev.verdict, ev.total, ev.max_total, ev.criteria, ev.summary, ev.strengths, ev.improvements, ev.error AS ev_error,
          ev.screenshot IS NOT NULL AS has_screenshot, ev.model, ev.created_at AS ev_created_at,
          (SELECT e2.error FROM project_evaluations e2 WHERE e2.submission_id = ps.id AND e2.verdict = 'error'
@@ -514,7 +597,7 @@ export async function projectsOverview(eventId: number, prefix: string, college 
       [eventId],
     ),
     // College events: everyone on the list, by classroom, to show who isn't in a submitted team yet.
-    college
+    college && !teamName
       ? pool.query<{ room_id: number; name: string; in_team: boolean; team_size: number }>(
         `SELECT ep.room_id, p.name, ep.team_id IS NOT NULL AS in_team, COALESCE(r.team_size, e.team_size) AS team_size
          FROM event_participants ep JOIN participants p ON p.id = ep.participant_id
@@ -553,7 +636,8 @@ export async function projectsOverview(eventId: number, prefix: string, college 
       id: s.id,
       roomId: s.room_id,
       teamId: s.team_id,
-      teamNumber: team?.team_number ?? 0,
+      // A team named at submission (halls by team name) has no seated members, so isn’t in `teams` above.
+      teamNumber: team?.team_number ?? s.team_number ?? 0,
       teamName: s.team_name,
       projectName: s.project_name,
       theme: s.theme,
@@ -579,7 +663,7 @@ export async function projectsOverview(eventId: number, prefix: string, college 
       rank: null,
       tied: false,
       duplicateOf: others.length
-        ? others.map((o) => `${roomName.get(o.room_id) ?? 'Room'} · ${prefix} ${teamById.get(o.team_id)?.team_number ?? '?'}`).join(', ')
+        ? others.map((o) => `${roomName.get(o.room_id) ?? 'Room'} · ${teamName && o.team_name ? o.team_name : `${prefix} ${o.team_number ?? '?'}`}`).join(', ')
         : null,
     };
     row.finalScore = finalScore(row);
@@ -598,6 +682,7 @@ export async function projectsOverview(eventId: number, prefix: string, college 
       failed: subs.filter((s) => s.eval_status === 'failed').length,
     },
     college,
+    teamNameMode: teamName,
     rooms: rooms.map((room) => {
       const roomTeams = teams.filter((t) => t.room_id === room.id);
       const roomProjects = rankRoom(projects.filter((p) => p.roomId === room.id));
@@ -609,7 +694,8 @@ export async function projectsOverview(eventId: number, prefix: string, college 
       return {
         ...room,
         deadlinePassed: room.deadline ? new Date(room.deadline).getTime() < now : false,
-        teamCount: college ? expectedTeams : roomTeams.length,
+        // Halls by team name have no list: the teams are simply the ones that have submitted.
+        teamCount: teamName ? roomProjects.length : college ? expectedTeams : roomTeams.length,
         students: students.length,
         notInTeam,
         submittedCount: roomProjects.length,

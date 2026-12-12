@@ -182,4 +182,73 @@ describe.skipIf(!url)('College event: no check-in, teams formed at submission (d
     // A classroom that still has students on the list can't be deleted.
     expect((await admin('DELETE', `/events/${eventId}/rooms/${ece}`)).body.code).toBe('ROOM_HAS_STUDENTS');
   }, 60_000);
+
+  it('by team name: halls with their own QR, no list or phone numbers, and no two teams with the same name', async () => {
+    const created = await admin('POST', '/events', {
+      name: 'College Hall Day', date: '2026-12-21', time: '09:00', expectedStudents: 200,
+      teamSize: 5, seatLabels: ['A', 'B', 'C', 'D', 'E'], teamNamePrefix: 'Team', activePoolSize: 2, poolFillThreshold: 0.6,
+      locationId: hydId, checkinEnabled: false, submissionMode: 'team_name',
+    });
+    expect(created.status).toBe(201);
+    expect(created.body.submissionMode).toBe('team_name');
+    const eventId = created.body.id;
+    const page = '/public/events/hyderabad/21-dec-2026';
+
+    // Activating needs at least one hall.
+    const noHalls = await admin('POST', `/events/${eventId}/activate`);
+    expect(noHalls.status).toBe(400);
+    expect(noHalls.body.message).toContain('hall');
+    const hall5 = (await admin('POST', `/events/${eventId}/rooms`, { name: 'Hall 5', capacity: 1000 })).body.id;
+    const hall6 = (await admin('POST', `/events/${eventId}/rooms`, { name: 'Hall 6', capacity: 1000 })).body.id;
+    expect((await admin('POST', `/events/${eventId}/activate`)).status).toBe(200);
+
+    // Every hall is listed, with no students; the phone-number steps don't exist for this event.
+    const list = await call(null, 'GET', `${page}/projects`);
+    expect(list.body).toMatchObject({ college: true, teamNameMode: true });
+    expect(list.body.rooms.map((r: any) => [r.name, r.submitted])).toEqual([['Hall 5', 0], ['Hall 6', 0]]);
+    expect((await call(null, 'POST', `${page}/projects/rooms/${hall5}/lead`, { phone: '9100000001' })).status).toBe(404);
+
+    // The name check: free, with what the form needs.
+    const check = await call(null, 'POST', `${page}/projects/rooms/${hall5}/team-name`, { teamName: '  Code   Crusaders ' });
+    expect(check.status).toBe(200);
+    expect(check.body).toMatchObject({ available: true, teamName: 'Code Crusaders', roomStatus: 'not_open' });
+    expect(check.body.themes.length).toBeGreaterThan(0);
+
+    const project = {
+      teamName: 'Code Crusaders', projectName: 'Bus Tracker', theme: check.body.themes[0],
+      problemStatement: 'Students miss the college bus because they never know where it is.', projectUrl: 'https://example.com',
+    };
+    expect((await call(null, 'POST', `${page}/projects/rooms/${hall5}/team-submit`, project)).body.code).toBe('SUBMISSIONS_CLOSED');
+    expect((await admin('POST', `/events/${eventId}/projects/rooms/all/status`, { status: 'open', deadlineMinutes: 30 })).status).toBe(200);
+
+    const submitted = await call(null, 'POST', `${page}/projects/rooms/${hall5}/team-submit`, project);
+    expect(submitted.status).toBe(200);
+    expect(submitted.body).toMatchObject({ teamName: 'Code Crusaders', roomName: 'Hall 5', late: false });
+
+    // The same name, in any case or spacing and from any hall, is taken.
+    expect((await call(null, 'POST', `${page}/projects/rooms/${hall6}/team-name`, { teamName: 'code crusaders' })).body.available).toBe(false);
+    const dup = await call(null, 'POST', `${page}/projects/rooms/${hall6}/team-submit`, { ...project, teamName: 'CODE  crusaders', projectName: 'Other' });
+    expect(dup.status).toBe(409);
+    expect(dup.body.code).toBe('TEAM_NAME_TAKEN');
+
+    // Two teams pressing submit with the same new name at the same moment: exactly one gets it.
+    const race = await Promise.all([hall5, hall6].map((hall) =>
+      call(null, 'POST', `${page}/projects/rooms/${hall}/team-submit`, { ...project, teamName: 'Night Owls' })));
+    expect(race.map((r) => r.status).sort()).toEqual([200, 409]);
+
+    // The admin sees each hall's submissions under the team names.
+    const overview = (await admin('GET', `/events/${eventId}/projects`)).body;
+    expect(overview.teamNameMode).toBe(true);
+    const names = overview.rooms.flatMap((r: any) => r.projects.map((p: any) => [r.name, p.teamName]));
+    expect(names).toContainEqual(['Hall 5', 'Code Crusaders']);
+    expect(names.filter(([, n]: string[]) => n === 'Night Owls')).toHaveLength(1);
+    const h5 = overview.rooms.find((r: any) => r.id === hall5);
+    expect(h5.teamCount).toBe(h5.submittedCount);
+
+    // A hall with submissions can't be deleted; removing a submission frees its name.
+    expect((await admin('DELETE', `/events/${eventId}/rooms/${hall5}`)).body.code).toBe('ROOM_HAS_PROJECTS');
+    const crusaders = h5.projects.find((p: any) => p.teamName === 'Code Crusaders');
+    expect((await admin('DELETE', `/events/${eventId}/projects/${crusaders.id}`)).status).toBe(200);
+    expect((await call(null, 'POST', `${page}/projects/rooms/${hall6}/team-name`, { teamName: 'Code Crusaders' })).body.available).toBe(true);
+  }, 60_000);
 });

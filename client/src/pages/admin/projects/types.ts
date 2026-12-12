@@ -78,6 +78,8 @@ export interface ProjectsOverview {
   queue: { pending: number; evaluating: number; failed: number };
   /** A college event (no check-in): teams are formed when they submit. */
   college?: boolean;
+  /** College event by team name: halls, no student list. */
+  teamNameMode?: boolean;
   rooms: ProjectRoom[];
 }
 
@@ -109,3 +111,10 @@ export function flagsOf(p: Project): { text: string; tone: 'warn' | 'info' }[] {
 
 export const clock = (iso: string) =>
   new Date(iso).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true }).toUpperCase();
+
+/**
+ * How a team is named on admin pages: "Team 4 “Code Crusaders”". A college event by team name has no team
+ * numbers that mean anything to anyone, so it's just the team's own name.
+ */
+export const teamLabel = (prefix: string, p: { teamNumber: number; teamName: string | null }, named = false) =>
+  named && p.teamName ? p.teamName : `${prefix} ${p.teamNumber}${p.teamName ? ` “${p.teamName}”` : ''}`;

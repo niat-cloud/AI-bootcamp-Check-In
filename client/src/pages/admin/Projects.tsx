@@ -7,7 +7,7 @@ import { Present } from './projects/Present';
 import { ProjectDrawer } from './projects/ProjectDrawer';
 import { RoomBoard } from './projects/RoomBoard';
 import { StatTile } from './dashboard/ui';
-import { AWARDS, clock, SHORTLIST_SIZE, STATUS_LABEL, type Award, type ProjectRoom, type ProjectsOverview } from './projects/types';
+import { AWARDS, clock, SHORTLIST_SIZE, STATUS_LABEL, teamLabel, type Award, type ProjectRoom, type ProjectsOverview } from './projects/types';
 
 /**
  * Projects scored at the same time by this page. The server hands each request a different project.
@@ -103,14 +103,14 @@ export default function Projects() {
         onOpen={setOpenId} setStatus={setStatus} run={run} />}
 
       {open && room && (
-        <ProjectDrawer eventId={event.id} project={open} teamName={`${room.name} · ${data.teamNamePrefix} ${open.teamNumber}`}
+        <ProjectDrawer eventId={event.id} project={open} teamName={`${room.name} · ${teamLabel(data.teamNamePrefix, open, data.teamNameMode)}`}
           maxTotal={data.rubric.maxTotal} locked={Boolean(room.resultsLockedAt)} onClose={() => setOpenId(null)}
           onChanged={async (text) => { setToast({ tone: 'ok', text }); await load(); }} />
       )}
       {presenting && room && submitPath && (
         <Present room={room} url={publicUrl(`${submitPath}?room=${room.id}`)} onClose={() => setPresenting(false)} />
       )}
-      {announcing && room && <Announce room={room} prefix={data.teamNamePrefix} onClose={() => setAnnouncing(false)} />}
+      {announcing && room && <Announce room={room} prefix={data.teamNamePrefix} named={data.teamNameMode} onClose={() => setAnnouncing(false)} />}
     </div>
   );
 }
@@ -169,7 +169,9 @@ function RoomPanel({ room, data, eventId, prefix, canPresent, onPresent, onAnnou
         <div className="mr-auto">
           <div className="font-bold">{room.name}: submissions {STATUS_LABEL[room.status].toLowerCase()}</div>
           <div className="text-sm text-niat-muted">
-            {data.college
+            {data.teamNameMode
+              ? `${room.submittedCount} team${room.submittedCount === 1 ? '' : 's'} submitted`
+              : data.college
               ? `${room.submittedCount} teams submitted · ${(room.students ?? 0) - (room.notInTeam?.length ?? 0)} of ${room.students ?? 0} students in a team`
               : `${room.submittedCount}/${room.teamCount} teams`} · {room.lateCount} late
             {room.deadline && ` · deadline ${clock(room.deadline)}${room.deadlinePassed ? ' (passed)' : ''}`}
@@ -230,7 +232,7 @@ function RoomPanel({ room, data, eventId, prefix, canPresent, onPresent, onAnnou
             <label key={a.key} className="text-sm"><span className="label">{a.label}</span>
               <select className="input" disabled={locked} value={awards[a.key] ?? ''} onChange={(e) => setAwards({ ...awards, [a.key]: e.target.value ? Number(e.target.value) : null })}>
                 <option value="">—</option>
-                {ranked.map((p) => <option key={p.id} value={p.id}>#{p.rank} {prefix} {p.teamNumber}{p.teamName ? ` “${p.teamName}”` : ''} · {p.projectName}</option>)}
+                {ranked.map((p) => <option key={p.id} value={p.id}>#{p.rank} {teamLabel(prefix, p, data.teamNameMode)} · {p.projectName}</option>)}
               </select>
             </label>
           ))}

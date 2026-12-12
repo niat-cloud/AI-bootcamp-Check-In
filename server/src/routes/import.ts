@@ -34,7 +34,7 @@ importRouter.post('/import', async (req, res) => {
   if (event.status === 'completed') throw new AppError(409, 'EVENT_LOCKED', 'Cannot import into a completed event.');
   const { rows, fileName } = importInput.parse(req.body);
   // A college event has no check-in: each student's classroom comes from the list, so it is required.
-  const college = event.checkinEnabled === false;
+  const college = event.checkinEnabled === false && event.submissionMode !== 'team_name';
 
   const rejected: { rowNumber: number; name: string; phone: string; reason: string }[] = [];
   const accepted = new Map<string, {

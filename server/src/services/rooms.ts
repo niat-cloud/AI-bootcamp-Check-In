@@ -258,6 +258,12 @@ export function deleteRoom(eventId: number, roomId: number, actor?: string) {
       throw new AppError(409, 'ROOM_OCCUPIED',
         `${occupied} students are seated in ${room.name}. A room with seated students cannot be removed; disable it instead to stop new allocations.`);
     }
+    // Deleting a room deletes its project submissions: refuse once any team has submitted there.
+    const { rows: [subs] } = await client.query('SELECT COUNT(*)::int AS n FROM project_submissions WHERE room_id = $1', [roomId]);
+    if (subs.n > 0) {
+      throw new AppError(409, 'ROOM_HAS_PROJECTS',
+        `${subs.n} team${subs.n === 1 ? ' has' : 's have'} submitted a project in ${room.name}, so it can’t be removed. Disable it instead.`);
+    }
     // A college event's classroom holds the students imported into it, before anyone has a seat.
     const { rows: [listed] } = await client.query('SELECT COUNT(*)::int AS n FROM event_participants WHERE room_id = $1', [roomId]);
     if (listed.n > 0) {
