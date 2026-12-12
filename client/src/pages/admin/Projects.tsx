@@ -45,6 +45,8 @@ export default function Projects() {
   // While this page is open, it works through the AI queue, up to SCORING_PARALLEL projects at a time.
   useEffect(() => {
     if (!event || !data?.aiConfigured || !autoScore) return;
+    // Spending limit reached: the server refuses new scoring, so don't keep asking.
+    if (data.aiSpend.totalUsd >= data.aiSpend.budgetUsd) return;
     const start = Math.min(SCORING_PARALLEL - scoring.current, data.queue.pending);
     for (let i = 0; i < start; i++) {
       scoring.current += 1;
@@ -84,7 +86,7 @@ export default function Projects() {
         </div>
       )}
       {!data.aiConfigured && (
-        <div className="mb-4 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900">AI scoring is off: set <code>OPENAI_API_KEY</code>, <code>GEMINI_API_KEY</code> or <code>ANTHROPIC_API_KEY</code> on the server. Submissions are still collected.</div>
+        <div className="mb-4 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900">AI scoring is off: set <code>ANTHROPIC_API_KEY</code> on the server. Submissions are still collected.</div>
       )}
 
       <dl className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -121,6 +123,9 @@ function ScoringProgress({ scored, submitted, data, autoScore, setAutoScore }: {
 }) {
   const waiting = data.queue.pending + data.queue.evaluating;
   const limited = data.rooms.some((r) => r.projects.some((p) => p.retryAt));
+  const spend = data.aiSpend;
+  const overBudget = spend.totalUsd >= spend.budgetUsd;
+  const usd = (n: number) => `$${n < 1 ? n.toFixed(3) : n.toFixed(2)}`;
   return (
     <div className="card mb-6 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
@@ -136,12 +141,19 @@ function ScoringProgress({ scored, submitted, data, autoScore, setAutoScore }: {
       <div className="mt-2 h-2 overflow-hidden rounded-full bg-stone-100">
         <div className="h-full rounded-full bg-niat-maroon transition-[width] duration-700" style={{ width: `${submitted ? (scored / submitted) * 100 : 0}%` }} />
       </div>
-      <p className={`mt-2 text-xs ${limited ? 'font-semibold text-amber-800' : 'text-niat-muted'}`}>
-        {limited
+      <p className={`mt-2 text-xs ${limited || overBudget ? 'font-semibold text-amber-800' : 'text-niat-muted'}`}>
+        {overBudget
+          ? `AI scoring has stopped: it has used ${usd(spend.totalUsd)} of its ${usd(spend.budgetUsd)} limit. Raise PROJECT_EVAL_BUDGET_USD on the server to score the rest.`
+          : limited
           ? 'The AI usage limit was reached. Waiting projects are retried automatically in about a minute.'
           : waiting > 0 && autoScore
             ? 'Scoring runs while this page is open. Keep this tab open until every project is scored.'
             : !autoScore ? 'Automatic scoring is paused on this page.' : 'Every submitted project is scored.'}
+      </p>
+      <p className="mt-1 text-xs text-niat-muted">
+        AI cost: {usd(spend.eventUsd)} for this event
+        {spend.eventCalls > 0 && spend.avgInputTokens !== null && <> ({spend.eventCalls} AI call{spend.eventCalls === 1 ? '' : 's'}, about {spend.avgInputTokens.toLocaleString('en-IN')} tokens in and {(spend.avgOutputTokens ?? 0).toLocaleString('en-IN')} out each)</>}
+        {' '}· {usd(spend.totalUsd)} of the {usd(spend.budgetUsd)} limit used across all events
       </p>
     </div>
   );

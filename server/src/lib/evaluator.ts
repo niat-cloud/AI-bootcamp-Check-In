@@ -6,16 +6,60 @@ import { CRITERIA, MAX_TOTAL, PROJECT_THEMES } from './rubric.js';
 
 /**
  * Scores one project against the rubric. Every provider with a key set is used, in order:
- * OpenAI first, then Gemini, then Claude. If one fails (outage, rate limit, bad answer), the next one scores it.
+ * Claude first, then OpenAI, then Gemini. If one fails (outage, rate limit, bad answer), the next one scores it.
+ *
+ * Claude requests are kept small, and every one records its token use and cost (see EvalUsage):
+ * about 3,700 input tokens (instructions ~1,100, cached after the first project; page text; a 1366×900
+ * screenshot ~1,570) and about 1,000 output tokens (thinking at low effort plus the scores and reasons).
  */
 
 export const OPENAI_MODEL = process.env.OPENAI_MODEL || 'gpt-4.1-mini';
 export const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.6-flash';
-export const EVAL_MODEL = process.env.PROJECT_EVAL_MODEL || 'claude-opus-5-5';
+export const EVAL_MODEL = process.env.PROJECT_EVAL_MODEL || 'claude-sonnet-5-5';
+/** Hard ceiling on one answer (thinking + JSON). A normal answer is ~1,000 tokens; this only bounds a runaway. */
+const EVAL_MAX_TOKENS = Number(process.env.PROJECT_EVAL_MAX_TOKENS) || 4096;
 const EVAL_EFFORT = (process.env.PROJECT_EVAL_EFFORT || 'low') as 'low' | 'medium' | 'high';
 
 /** Every key the server has hit its usage limit; the project should simply be tried again a little later. */
 export class AiRateLimitError extends Error {}
+
+/** Tokens one evaluation used, and what they cost in US dollars (null when the model's price isn't known). */
+export interface EvalUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  costUsd: number | null;
+}
+
+/** US$ per million tokens: input, output, cache read, cache write (5-minute cache, 1.25× input). */
+const PRICES: Record<string, [number, number, number, number]> = {
+  'claude-sonnet-5-5': [2, 10, 0.10, 2.5],
+  'claude-sonnet-5': [2, 10, 0.20, 2.5],
+  'claude-opus-5-5': [4, 20, 0.20, 5],
+  'claude-opus-5': [5, 25, 0.50, 6.25],
+  'claude-opus-4-8': [5, 25, 0.50, 6.25],
+  'claude-haiku-5-5': [0.10, 0.50, 0.01, 0.125],
+};
+
+function usageOf(model: string, u: Anthropic.Beta.BetaUsage | undefined): EvalUsage {
+  const usage = {
+    inputTokens: u?.input_tokens ?? 0,
+    outputTokens: u?.output_tokens ?? 0,
+    cacheReadTokens: u?.cache_read_input_tokens ?? 0,
+    cacheWriteTokens: u?.cache_creation_input_tokens ?? 0,
+  };
+  const price = PRICES[model.replace(/^.*\//, '')];
+  const costUsd = price
+    ? (usage.inputTokens * price[0] + usage.outputTokens * price[1] + usage.cacheReadTokens * price[2] + usage.cacheWriteTokens * price[3]) / 1e6
+    : null;
+  return { ...usage, costUsd };
+}
+
+/** A Claude call that was billed but gave no usable scores (cut off, declined, unreadable): its cost still counts. */
+export class AiBilledError extends Error {
+  constructor(message: string, readonly usage: EvalUsage) { super(message); }
+}
 
 export const aiConfigured = () => Boolean(process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY || process.env.ANTHROPIC_API_KEY);
 
@@ -68,6 +112,8 @@ export interface EvaluationResult {
   strengths: string;
   improvements: string;
   model: string;
+  /** Claude only: what this evaluation used and cost. */
+  usage?: EvalUsage;
 }
 
 function formatSubmissionPrompt(project: ProjectInput, page: CapturedPage): string {
@@ -219,17 +265,19 @@ async function evaluateWithAnthropic(project: ProjectInput, page: CapturedPage):
 
   const response = await getAnthropic().beta.messages.parse({
     model: EVAL_MODEL,
-    max_tokens: 16000,
+    max_tokens: EVAL_MAX_TOKENS,
     betas: ['server-side-fallback-2026-07-01'],
     fallbacks: 'default',
     output_config: { effort: EVAL_EFFORT, format: betaZodOutputFormat(EvaluationSchema) },
-    system: SYSTEM_PROMPT,
+    // The instructions are the same for every project: cached, the next projects read them at a tenth of the price.
+    system: [{ type: 'text', text: SYSTEM_PROMPT, cache_control: { type: 'ephemeral' } }],
     messages: [{ role: 'user', content }],
   });
-  if (response.stop_reason === 'refusal') throw new Error('The AI declined to evaluate this page.');
-  if (response.stop_reason === 'max_tokens') throw new Error('The AI response was cut off.');
+  const usage = usageOf(response.model, response.usage);
+  if (response.stop_reason === 'refusal') throw new AiBilledError('The AI declined to evaluate this page.', usage);
+  if (response.stop_reason === 'max_tokens') throw new AiBilledError('The AI response was cut off.', usage);
   const parsed = response.parsed_output;
-  if (!parsed) throw new Error('The AI response could not be read.');
+  if (!parsed) throw new AiBilledError('The AI response could not be read.', usage);
 
   const notEvaluable = parsed.verdict === 'not_evaluable';
   const criteria = CRITERIA.map((c) => {
@@ -245,6 +293,7 @@ async function evaluateWithAnthropic(project: ProjectInput, page: CapturedPage):
     strengths: parsed.strengths,
     improvements: parsed.improvements,
     model: response.model,
+    usage,
   };
 }
 
@@ -323,22 +372,39 @@ async function evaluateWithOpenAI(project: ProjectInput, page: CapturedPage, api
 
 export async function evaluateProject(project: ProjectInput, page: CapturedPage): Promise<EvaluationResult> {
   const providers: [string, () => Promise<EvaluationResult>][] = [];
+  if (process.env.ANTHROPIC_API_KEY) providers.push(['Claude', () => evaluateWithAnthropic(project, page)]);
   if (process.env.OPENAI_API_KEY) providers.push(['OpenAI', () => evaluateWithOpenAI(project, page, process.env.OPENAI_API_KEY!)]);
   if (process.env.GEMINI_API_KEY) providers.push(['Gemini', () => evaluateWithGemini(project, page, process.env.GEMINI_API_KEY!)]);
-  if (process.env.ANTHROPIC_API_KEY) providers.push(['Claude', () => evaluateWithAnthropic(project, page)]);
   if (!providers.length) throw new Error('Set OPENAI_API_KEY, GEMINI_API_KEY or ANTHROPIC_API_KEY on the server to turn on AI scoring.');
 
   const errors: string[] = [];
   let allRateLimited = true;
+  // Claude calls that were billed without giving scores; their cost is added to whichever result comes back.
+  const billed: EvalUsage[] = [];
   for (const [name, run] of providers) {
     try {
-      return await run();
+      const result = await run();
+      if (billed.length) result.usage = addUsage([...billed, ...(result.usage ? [result.usage] : [])]);
+      return result;
     } catch (err) {
+      if (err instanceof AiBilledError) billed.push(err.usage);
       errors.push(`${name}: ${(err as Error).message}`);
       if (!(err instanceof AiRateLimitError || err instanceof Anthropic.RateLimitError)) allRateLimited = false;
     }
   }
-  throw allRateLimited ? new AiRateLimitError(errors.join(' | ')) : new Error(errors.join(' | '));
+  const message = errors.join(' | ');
+  if (billed.length) throw new AiBilledError(message, addUsage(billed));
+  throw allRateLimited ? new AiRateLimitError(message) : new Error(message);
+}
+
+function addUsage(list: EvalUsage[]): EvalUsage {
+  return {
+    inputTokens: list.reduce((s, u) => s + u.inputTokens, 0),
+    outputTokens: list.reduce((s, u) => s + u.outputTokens, 0),
+    cacheReadTokens: list.reduce((s, u) => s + u.cacheReadTokens, 0),
+    cacheWriteTokens: list.reduce((s, u) => s + u.cacheWriteTokens, 0),
+    costUsd: list.some((u) => u.costUsd === null) ? null : list.reduce((s, u) => s + (u.costUsd ?? 0), 0),
+  };
 }
 
 export { MAX_TOTAL };

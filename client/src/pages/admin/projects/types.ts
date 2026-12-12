@@ -73,6 +73,15 @@ export interface ProjectRoom {
 
 export interface ProjectsOverview {
   aiConfigured: boolean;
+  /** What AI scoring has cost: totalUsd across every event (against budgetUsd), eventUsd for this one. */
+  aiSpend: {
+    totalUsd: number;
+    budgetUsd: number;
+    eventUsd: number;
+    eventCalls: number;
+    avgInputTokens: number | null;
+    avgOutputTokens: number | null;
+  };
   rubric: { version: string; maxTotal: number; criteria: { key: string; label: string; max: number }[] };
   teamNamePrefix: string;
   queue: { pending: number; evaluating: number; failed: number };

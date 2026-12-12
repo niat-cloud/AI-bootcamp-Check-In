@@ -8,8 +8,11 @@ import { AppError } from './errors.js';
 
 const BROWSERLESS_URL = (process.env.BROWSERLESS_URL || 'https://production-sfo.browserless.io').replace(/\/+$/, '');
 const USER_AGENT = 'Mozilla/5.0 (compatible; NIAT-AI-Bootcamp/1.0; +project-review)';
-/** Page text sent to the evaluator. Student apps are far shorter; this only guards against huge pages. */
-const MAX_TEXT_CHARS = 30_000;
+/**
+ * Page text sent to the evaluator (~4 characters a token, so at most ~3,000 tokens). A student app's first
+ * screen is far shorter; this keeps a huge page from making one evaluation cost several times the usual.
+ */
+const MAX_TEXT_CHARS = 12_000;
 
 export const browserCaptureEnabled = () => Boolean(process.env.BROWSERLESS_TOKEN);
 

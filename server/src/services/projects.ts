@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { pool, withTransaction, type Db } from '../db/pool.js';
 import { AppError, badRequest, notFound } from '../lib/errors.js';
-import { AiRateLimitError, aiConfigured, evaluateProject } from '../lib/evaluator.js';
+import { AiBilledError, AiRateLimitError, aiConfigured, evaluateProject, type EvalUsage } from '../lib/evaluator.js';
 import { seatLabelsFor } from '../lib/allocation.js';
 import { maskPhone, normalizePhone } from '../lib/phone.js';
 import { assertReachable, capturePage, normalizeProjectUrl } from '../lib/projectPage.js';
@@ -433,6 +433,41 @@ export async function submitTeamNameProject(eventId: number, roomId: number, v: 
 // ---- AI evaluation queue ----
 
 const MAX_ATTEMPTS = 3;
+
+/**
+ * Spending limit for AI scoring, in US dollars, across every event (PROJECT_EVAL_BUDGET_USD, default 10).
+ * Once the recorded cost reaches it, no new project is sent to the AI until an admin raises the limit.
+ */
+export const aiBudgetUsd = () => {
+  const v = Number(process.env.PROJECT_EVAL_BUDGET_USD);
+  return Number.isFinite(v) && v > 0 ? v : 10;
+};
+
+/** What AI scoring has cost: across every event (for the limit), and for one event. */
+export async function aiSpend(eventId?: number) {
+  const { rows: [all] } = await pool.query<{ cost: string }>('SELECT COALESCE(SUM(cost_usd), 0) AS cost FROM project_evaluations');
+  const event = eventId === undefined ? null : (await pool.query<{ cost: string; n: number; input: string | null; output: string | null }>(
+    `SELECT COALESCE(SUM(ev.cost_usd), 0) AS cost, COUNT(ev.cost_usd)::int AS n,
+       AVG(ev.input_tokens + COALESCE(ev.cache_read_tokens, 0) + COALESCE(ev.cache_write_tokens, 0)) AS input,
+       AVG(ev.output_tokens) AS output
+     FROM project_evaluations ev JOIN project_submissions ps ON ps.id = ev.submission_id
+     WHERE ps.event_id = $1 AND ev.cost_usd IS NOT NULL`,
+    [eventId])).rows[0];
+  return {
+    totalUsd: Number(all.cost),
+    budgetUsd: aiBudgetUsd(),
+    eventUsd: event ? Number(event.cost) : 0,
+    eventCalls: event?.n ?? 0,
+    avgInputTokens: event?.input ? Math.round(Number(event.input)) : null,
+    avgOutputTokens: event?.output ? Math.round(Number(event.output)) : null,
+  };
+}
+
+const budgetReachedError = (spent: number, budget: number) => new AppError(409, 'AI_BUDGET_REACHED',
+  `AI scoring has used $${spent.toFixed(2)} of its $${budget.toFixed(2)} limit, so it has stopped. Raise PROJECT_EVAL_BUDGET_USD on the server to score more.`);
+
+const usageColumns = (u: EvalUsage | undefined) =>
+  [u?.inputTokens ?? null, u?.outputTokens ?? null, u?.cacheReadTokens ?? null, u?.cacheWriteTokens ?? null, u?.costUsd ?? null];
 /** How long a project waits after every AI key reported its usage limit (free tiers reset per minute). */
 const RATE_LIMIT_RETRY_SECONDS = 60;
 
@@ -443,7 +478,9 @@ const RATE_LIMIT_RETRY_SECONDS = 60;
  * earliest time to try it again (set after a usage-limit reply), or NULL for "now".
  */
 export async function evaluateNext(eventId: number): Promise<{ processed: number | null; error?: string; retryAfter?: number }> {
-  if (!aiConfigured()) throw new AppError(409, 'AI_NOT_CONFIGURED', 'Set OPENAI_API_KEY, GEMINI_API_KEY or ANTHROPIC_API_KEY on the server to turn on AI scoring.');
+  if (!aiConfigured()) throw new AppError(409, 'AI_NOT_CONFIGURED', 'Set ANTHROPIC_API_KEY (or OPENAI_API_KEY / GEMINI_API_KEY) on the server to turn on AI scoring.');
+  const { totalUsd, budgetUsd } = await aiSpend();
+  if (totalUsd >= budgetUsd) throw budgetReachedError(totalUsd, budgetUsd);
   const { rows: [job] } = await pool.query(
     `UPDATE project_submissions SET eval_status = 'evaluating', eval_started_at = now(), eval_attempts = eval_attempts + 1
      WHERE id = (
@@ -463,10 +500,12 @@ export async function evaluateNext(eventId: number): Promise<{ processed: number
       { projectName: job.project_name, theme: job.theme, problemStatement: job.problem_statement, url: job.project_url }, page);
     await pool.query(
       `INSERT INTO project_evaluations (submission_id, project_url, rubric_version, model, criteria, total, max_total, verdict,
-         summary, strengths, improvements, page_title, page_chars, screenshot)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+         summary, strengths, improvements, page_title, page_chars, screenshot,
+         input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
       [job.id, job.project_url, RUBRIC_VERSION, result.model, JSON.stringify(result.criteria), result.total, MAX_TOTAL,
-        result.verdict, result.summary, result.strengths, result.improvements, page.title, page.text.length, page.screenshot],
+        result.verdict, result.summary, result.strengths, result.improvements, page.title, page.text.length, page.screenshot,
+        ...usageColumns(result.usage)],
     );
     outcome = { status: 'evaluated' };
   } catch (err) {
@@ -484,9 +523,11 @@ export async function evaluateNext(eventId: number): Promise<{ processed: number
     // Keep trying on the next runs, then give up and let an admin re-run it.
     outcome = { status: job.eval_attempts >= MAX_ATTEMPTS ? 'failed' : 'pending', error: message };
     await pool.query(
-      `INSERT INTO project_evaluations (submission_id, project_url, rubric_version, max_total, verdict, error)
-       VALUES ($1, $2, $3, $4, 'error', $5)`,
-      [job.id, job.project_url, RUBRIC_VERSION, MAX_TOTAL, message],
+      `INSERT INTO project_evaluations (submission_id, project_url, rubric_version, max_total, verdict, error,
+         input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd)
+       VALUES ($1, $2, $3, $4, 'error', $5, $6, $7, $8, $9, $10)`,
+      // A failed Claude call may still have been billed: record it, so the spending limit counts it.
+      [job.id, job.project_url, RUBRIC_VERSION, MAX_TOTAL, message, ...usageColumns(err instanceof AiBilledError ? err.usage : undefined)],
     );
   }
   // A resubmission while this ran has already put the project back in the queue: leave it there.
@@ -674,6 +715,7 @@ export async function projectsOverview(eventId: number, prefix: string, college 
   const now = Date.now();
   return {
     aiConfigured: aiConfigured(),
+    aiSpend: await aiSpend(eventId),
     rubric: { version: RUBRIC_VERSION, maxTotal: MAX_TOTAL, criteria: CRITERIA.map(({ key, label, max }) => ({ key, label, max })) },
     teamNamePrefix: prefix,
     queue: {
