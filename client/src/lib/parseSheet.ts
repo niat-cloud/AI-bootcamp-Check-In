@@ -1,6 +1,6 @@
 import * as XLSX from 'xlsx';
 
-export type FieldKey = 'name' | 'phone' | 'schoolCollege' | 'className' | 'parentPhone' | 'parentName' | 'location' | 'source';
+export type FieldKey = 'name' | 'phone' | 'schoolCollege' | 'className' | 'parentPhone' | 'parentName' | 'location' | 'source' | 'classroom';
 
 export const FIELDS: { key: FieldKey; label: string; required: boolean; patterns: RegExp[] }[] = [
   { key: 'name', label: 'Name', required: true, patterns: [/^(student\s*)?(full\s*)?name$/i, /name/i] },
@@ -12,7 +12,21 @@ export const FIELDS: { key: FieldKey; label: string; required: boolean; patterns
   { key: 'location', label: 'Area', required: false, patterns: [/^(area|locality|city|town|location|place|coming\s*from)$/i, /area|locality|city|town|location|coming\s*from/i] },
   // Marketing channel (CBA, Pass, DM, Outbound …). Admin-only: students never see it.
   { key: 'source', label: 'Source', required: true, patterns: [/^(lead\s*)?source$/i, /source|channel|referr/i] },
+  // College events only: the classroom each student sits in. It becomes one of the event's rooms.
+  { key: 'classroom', label: 'Classroom', required: true, patterns: [/^(class\s*room|room|section|lab|hall)(\s*(no|number|name))?\.?$/i, /class\s*room|room|section/i] },
 ];
+
+type Field = (typeof FIELDS)[number];
+
+/**
+ * The columns an event's import reads. A college event needs each student's classroom and nothing about
+ * where they came from (one college, no marketing source); a check-in event has no classrooms.
+ */
+export function fieldsFor(college: boolean): Field[] {
+  return FIELDS
+    .filter((f) => college || f.key !== 'classroom')
+    .map((f) => (college && (f.key === 'source' || f.key === 'schoolCollege') ? { ...f, required: false } : f));
+}
 
 export interface ParsedSheet {
   headers: string[];
@@ -44,7 +58,8 @@ export function guessMapping(headers: string[]): Record<FieldKey, number> {
   const mapping = {} as Record<FieldKey, number>;
   const used = new Set<number>();
   // Most specific fields first so "Parent Phone" isn't taken as the student's phone.
-  for (const key of ['parentPhone', 'parentName', 'className', 'schoolCollege', 'source', 'location', 'phone', 'name'] as FieldKey[]) {
+  // Classroom before Class, so a "Classroom" heading isn't read as the student's class.
+  for (const key of ['parentPhone', 'parentName', 'classroom', 'className', 'schoolCollege', 'source', 'location', 'phone', 'name'] as FieldKey[]) {
     const field = FIELDS.find((f) => f.key === key)!;
     mapping[key] = -1;
     for (const pattern of field.patterns) {

@@ -19,11 +19,13 @@ interface LockedEvent {
   status: 'draft' | 'active' | 'completed';
   team_size: number;
   seat_labels: string[];
+  /** false: a college event, which has no tables or seats until a team submits. */
+  checkin_enabled: boolean;
 }
 
 async function lockEditableEvent(client: PoolClient, eventId: number): Promise<LockedEvent> {
   const { rows: [event] } = await client.query(
-    'SELECT id, status, team_size, seat_labels FROM events WHERE id = $1 FOR UPDATE',
+    'SELECT id, status, team_size, seat_labels, checkin_enabled FROM events WHERE id = $1 FOR UPDATE',
     [eventId],
   );
   if (!event) throw notFound('Event');
@@ -173,7 +175,7 @@ export function createRoom(eventId: number, input: RoomInput, actor?: string) {
        VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
       [eventId, input.name.trim(), input.capacity, priority, teamSize, input.isActive ?? true],
     );
-    const layout = event.status === 'active' ? await syncRoomSeats(client, room.id) : null;
+    const layout = event.status === 'active' && event.checkin_enabled ? await syncRoomSeats(client, room.id) : null;
     await logAllocation(client, eventId, 'room.created', { roomId: room.id, name: input.name.trim(), capacity: input.capacity, priority, layout }, actor);
     return { id: room.id, layout };
   });
@@ -219,7 +221,7 @@ export function updateRoom(eventId: number, roomId: number, input: RoomInput & {
        WHERE id = $1`,
       [roomId, input.name.trim(), input.capacity, teamSize, input.isActive ?? before.is_active, input.priority ?? before.priority],
     );
-    const layout = event.status === 'active' ? await syncRoomSeats(client, roomId) : null;
+    const layout = event.status === 'active' && event.checkin_enabled ? await syncRoomSeats(client, roomId) : null;
     await logAllocation(client, eventId, 'room.updated', {
       roomId,
       before: { name: before.name, capacity: before.capacity, priority: before.priority, teamSize: before.team_size, isActive: before.is_active },
@@ -255,6 +257,12 @@ export function deleteRoom(eventId: number, roomId: number, actor?: string) {
     if (occupied > 0) {
       throw new AppError(409, 'ROOM_OCCUPIED',
         `${occupied} students are seated in ${room.name}. A room with seated students cannot be removed; disable it instead to stop new allocations.`);
+    }
+    // A college event's classroom holds the students imported into it, before anyone has a seat.
+    const { rows: [listed] } = await client.query('SELECT COUNT(*)::int AS n FROM event_participants WHERE room_id = $1', [roomId]);
+    if (listed.n > 0) {
+      throw new AppError(409, 'ROOM_HAS_STUDENTS',
+        `${listed.n} students on the list are in ${room.name}. Remove them from the event first, or disable the room instead.`);
     }
     await client.query('DELETE FROM rooms WHERE id = $1', [roomId]);
     // Close the gap in priorities.

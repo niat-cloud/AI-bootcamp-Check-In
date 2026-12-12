@@ -1,10 +1,12 @@
 import { Router } from 'express';
+import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import { pool, withTransaction } from '../db/pool.js';
 import { adminOf, canAccessLocation } from '../lib/auth.js';
 import { AppError, badRequest, notFound } from '../lib/errors.js';
 import { normalizePhone } from '../lib/phone.js';
 import { removeRegistrations } from '../services/participants.js';
+import { logAllocation } from '../services/rooms.js';
 import { loadEvent } from './events.js';
 
 export const importRouter = Router({ mergeParams: true });
@@ -19,6 +21,8 @@ const rowInput = z.object({
   parentName: z.string().nullish(),
   location: z.string().nullish(),
   source: z.string().nullish(),
+  /** College events: the classroom the student sits in. It becomes one of the event's rooms. */
+  classroom: z.union([z.string(), z.number()]).nullish(),
 });
 const importInput = z.object({ rows: z.array(rowInput).max(20000), fileName: z.string().trim().max(200).optional() });
 
@@ -29,10 +33,13 @@ importRouter.post('/import', async (req, res) => {
   const event = await loadEvent(eventId);
   if (event.status === 'completed') throw new AppError(409, 'EVENT_LOCKED', 'Cannot import into a completed event.');
   const { rows, fileName } = importInput.parse(req.body);
+  // A college event has no check-in: each student's classroom comes from the list, so it is required.
+  const college = event.checkinEnabled === false;
 
   const rejected: { rowNumber: number; name: string; phone: string; reason: string }[] = [];
   const accepted = new Map<string, {
     name: string; phone: string; school: string; className: string | null; parentPhone: string | null; parentName: string | null; location: string | null; source: string | null;
+    classroom: string | null;
   }>();
 
   for (const r of rows) {
@@ -52,6 +59,11 @@ importRouter.post('/import', async (req, res) => {
       rejected.push({ rowNumber: r.rowNumber, name, phone: rawPhone, reason: rawPhone ? 'Invalid phone number' : 'Missing phone number' });
       continue;
     }
+    const classroom = clean(r.classroom).slice(0, 60) || null;
+    if (college && !classroom) {
+      rejected.push({ rowNumber: r.rowNumber, name, phone: rawPhone, reason: 'Missing classroom' });
+      continue;
+    }
     if (accepted.has(phone)) {
       rejected.push({ rowNumber: r.rowNumber, name, phone: rawPhone, reason: `Duplicate phone in file (same as ${accepted.get(phone)!.name})` });
       continue;
@@ -65,12 +77,15 @@ importRouter.post('/import', async (req, res) => {
       parentName: clean(r.parentName) || null,
       location: clean(r.location) || null,
       source: clean(r.source) || null,
+      classroom,
     });
   }
 
   const list = [...accepted.values()];
   const summary = await withTransaction(async (client) => {
-    if (list.length === 0) return { imported: 0, alreadyRegistered: 0, newPeople: 0, returningPeople: 0 };
+    if (list.length === 0) return { imported: 0, alreadyRegistered: 0, newPeople: 0, returningPeople: 0, classroomsCreated: 0 };
+    // Rooms may be created below: take the same event lock as every room change and check-in.
+    if (college) await client.query('SELECT id FROM events WHERE id = $1 FOR UPDATE', [eventId]);
     const { rows: [batch] } = await client.query(
       `INSERT INTO import_batches (event_id, kind, label, row_count, created_by) VALUES ($1, 'file', $2, $3, $4) RETURNING id`,
       [eventId, fileName || 'Uploaded file', rows.length, adminOf(req).email],
@@ -100,6 +115,7 @@ importRouter.post('/import', async (req, res) => {
       [eventId, people.map((p) => p.id), people.map((p) => accepted.get(p.phone)!.source), batch.id],
     );
     const imported = registrations.filter((r) => r.inserted).length;
+    const classroomsCreated = college ? await placeInClassrooms(client, eventId, people, accepted, adminOf(req).email) : 0;
     await client.query('UPDATE import_batches SET added_count = $2 WHERE id = $1', [batch.id, imported]);
     const newPeople = people.filter((p) => p.inserted).length;
     return {
@@ -107,11 +123,58 @@ importRouter.post('/import', async (req, res) => {
       alreadyRegistered: list.length - imported,
       newPeople,
       returningPeople: people.length - newPeople,
+      classroomsCreated,
     };
   });
 
   res.json({ totalRows: rows.length, valid: list.length, ...summary, rejected });
 });
+
+/** "Room 101", " room  101 " and "ROOM 101" are the same classroom. */
+const roomKey = (name: string) => name.trim().replace(/\s+/g, ' ').toLowerCase();
+
+/**
+ * College events: puts each imported student in the classroom the list gives, creating the rooms that don't
+ * exist yet (at the end of the priority order). A student already in a team keeps their room; anyone else
+ * moves if the new list says so. Each room's capacity grows to fit its students. Returns the rooms created.
+ */
+async function placeInClassrooms(
+  client: PoolClient,
+  eventId: number,
+  people: { id: number; phone: string }[],
+  accepted: Map<string, { classroom: string | null }>,
+  actor: string,
+) {
+  const { rows: existing } = await client.query<{ id: number; name: string }>('SELECT id, name FROM rooms WHERE event_id = $1', [eventId]);
+  const roomIds = new Map(existing.map((r) => [roomKey(r.name), r.id]));
+  const { rows: [{ max }] } = await client.query('SELECT COALESCE(MAX(priority), 0)::int AS max FROM rooms WHERE event_id = $1', [eventId]);
+  let priority: number = max;
+  let created = 0;
+  for (const p of people) {
+    const name = accepted.get(p.phone)?.classroom?.trim().replace(/\s+/g, ' ');
+    if (!name || roomIds.has(roomKey(name))) continue;
+    const { rows: [room] } = await client.query(
+      'INSERT INTO rooms (event_id, name, capacity, priority) VALUES ($1, $2, 1, $3) RETURNING id', [eventId, name, ++priority]);
+    roomIds.set(roomKey(name), room.id);
+    created++;
+  }
+  const placed = people.map((p) => ({ participantId: p.id, roomId: roomIds.get(roomKey(accepted.get(p.phone)?.classroom ?? '')) }))
+    .filter((p): p is { participantId: number; roomId: number } => p.roomId !== undefined);
+  await client.query(
+    `UPDATE event_participants ep SET room_id = u.room_id
+     FROM unnest($2::int[], $3::int[]) AS u (participant_id, room_id)
+     WHERE ep.event_id = $1 AND ep.participant_id = u.participant_id AND ep.team_id IS NULL`,
+    [eventId, placed.map((p) => p.participantId), placed.map((p) => p.roomId)],
+  );
+  await client.query(
+    `UPDATE rooms r SET capacity = GREATEST(r.capacity, sub.n), updated_at = now()
+     FROM (SELECT room_id, COUNT(*)::int AS n FROM event_participants WHERE event_id = $1 AND room_id IS NOT NULL GROUP BY room_id) sub
+     WHERE r.id = sub.room_id AND r.capacity < sub.n`,
+    [eventId],
+  );
+  if (created) await logAllocation(client, eventId, 'classrooms.imported', { created }, actor);
+  return created;
+}
 
 importRouter.post('/copy-from/:sourceId', async (req, res) => {
   const eventId = Number((req.params as Record<string, string>).id);

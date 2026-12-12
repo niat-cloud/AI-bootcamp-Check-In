@@ -13,7 +13,7 @@ export const eventsRouter = Router();
 const EVENT_COLUMNS = `e.id, e.name, e.event_date AS "date", e.event_time AS "time", e.status,
   e.expected_students AS "expectedStudents", e.team_size AS "teamSize", e.seat_labels AS "seatLabels",
   e.team_name_prefix AS "teamNamePrefix", e.active_pool_size AS "activePoolSize",
-  e.pool_fill_threshold AS "poolFillThreshold", e.created_at AS "createdAt",
+  e.pool_fill_threshold AS "poolFillThreshold", e.checkin_enabled AS "checkinEnabled", e.created_at AS "createdAt",
   e.activated_at AS "activatedAt", e.completed_at AS "completedAt",
   e.location_id AS "locationId", e.slug, l.name AS "locationName", l.slug AS "locationSlug",
   CASE WHEN l.slug IS NOT NULL AND e.slug IS NOT NULL THEN '/' || l.slug || '/' || e.slug END AS "publicPath"`;
@@ -31,6 +31,8 @@ const eventInput = z.object({
   poolFillThreshold: z.coerce.number().gt(0).max(1),
   locationId: z.coerce.number().int().positive('Choose the location of this event').nullish(),
   slug: z.string().trim().toLowerCase().max(60).nullish(),
+  /** false: a college event. No check-in; students are imported with their classroom and form teams when they submit. */
+  checkinEnabled: z.boolean().default(true),
 });
 
 function validateLabels(v: { teamSize: number; seatLabels: string[] }) {
@@ -105,10 +107,10 @@ eventsRouter.post('/', async (req, res) => {
   try {
     const { rows: [{ id }] } = await pool.query(
       `INSERT INTO events (name, event_date, event_time, expected_students, team_size, seat_labels,
-         team_name_prefix, active_pool_size, pool_fill_threshold, location_id, slug)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
+         team_name_prefix, active_pool_size, pool_fill_threshold, location_id, slug, checkin_enabled)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id`,
       [v.name, v.date, v.time, v.expectedStudents, v.teamSize, v.seatLabels, v.teamNamePrefix, v.activePoolSize,
-        v.poolFillThreshold, locationId, slug],
+        v.poolFillThreshold, locationId, slug, v.checkinEnabled],
     );
     res.status(201).json(await loadEvent(id));
   } catch (err) {
@@ -130,8 +132,9 @@ eventsRouter.patch('/:id', async (req, res) => {
     // Once seating has started, only descriptive fields may change, and the public link is fixed.
     const seatingChanged = v.teamSize !== current.teamSize
       || v.seatLabels.join() !== current.seatLabels.join()
-      || v.teamNamePrefix !== current.teamNamePrefix;
-    if (seatingChanged) throw new AppError(409, 'EVENT_LOCKED', 'Team size and seat labels cannot change after the event is activated.');
+      || v.teamNamePrefix !== current.teamNamePrefix
+      || v.checkinEnabled !== current.checkinEnabled;
+    if (seatingChanged) throw new AppError(409, 'EVENT_LOCKED', 'Team size, seat labels and check-in cannot change after the event is activated.');
     if ((v.locationId ?? null) !== locationId || (v.slug ?? null) !== slug) {
       throw new AppError(409, 'EVENT_LOCKED', 'The location and public link cannot change while the event is live.');
     }
@@ -149,10 +152,10 @@ eventsRouter.patch('/:id', async (req, res) => {
     await pool.query(
       `UPDATE events SET name = $2, event_date = $3, event_time = $4, expected_students = $5, team_size = $6,
          seat_labels = $7, team_name_prefix = $8, active_pool_size = $9, pool_fill_threshold = $10,
-         location_id = $11, slug = $12
+         location_id = $11, slug = $12, checkin_enabled = $13
        WHERE id = $1`,
       [id, v.name, v.date, v.time, v.expectedStudents, v.teamSize, v.seatLabels, v.teamNamePrefix, v.activePoolSize,
-        v.poolFillThreshold, locationId, slug],
+        v.poolFillThreshold, locationId, slug, v.checkinEnabled],
     );
   } catch (err) {
     throw slugConflict(err);
@@ -167,17 +170,24 @@ eventsRouter.delete('/:id', async (req, res) => {
   res.json({ ok: true });
 });
 
-/** Opens check-in. Several events (other locations, or the same one) may be live at the same time. */
+/**
+ * Opens check-in (or, for a college event, the project page). Several events (other locations, or the same one) may be live at the same time. */
 eventsRouter.post('/:id/activate', async (req, res) => {
   const id = Number(req.params.id);
   const result = await withTransaction(async (client) => {
-    const { rows: [event] } = await client.query('SELECT status, location_id, slug FROM events WHERE id = $1 FOR UPDATE', [id]);
+    const { rows: [event] } = await client.query(
+      'SELECT status, location_id, slug, checkin_enabled FROM events WHERE id = $1 FOR UPDATE', [id]);
     if (!event) throw notFound('Event');
     if (event.status !== 'draft') throw new AppError(409, 'BAD_STATUS', `Event is already ${event.status}.`);
     if (!event.location_id || !event.slug) throw badRequest('Choose the location of this event before activating it.');
     const rooms = await client.query('SELECT 1 FROM rooms WHERE event_id = $1', [id]);
-    if (!rooms.rowCount) throw badRequest('Add at least one room before activating.');
-    const teams = await generateTeamsAndSeats(client, id);
+    if (!rooms.rowCount) {
+      throw badRequest(event.checkin_enabled
+        ? 'Add at least one room before activating.'
+        : 'Import the college’s student list (with each student’s classroom) before activating.');
+    }
+    // A college event has no tables: each team is created when it submits its project.
+    const teams = event.checkin_enabled ? await generateTeamsAndSeats(client, id) : 0;
     await client.query(`UPDATE events SET status = 'active', activated_at = now() WHERE id = $1`, [id]);
     return { teams };
   });

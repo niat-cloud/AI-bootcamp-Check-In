@@ -1,9 +1,11 @@
+import { useEventHref } from '../AdminLayout';
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { duration, minutesSince, pct, type DashboardData } from './data';
 import { Legend } from './ui';
 
 export function KpiRow({ data, now, showCallList }: { data: DashboardData; now: number; showCallList: () => void }) {
+  const href = useEventHref();
   const s = data.stats;
   const oldestWait = data.waiting[0]?.arrivedAt;
   const segments = [
@@ -49,7 +51,7 @@ export function KpiRow({ data, now, showCallList }: { data: DashboardData; now: 
         action={s.notArrived > 0 && <button type="button" onClick={showCallList} className="cursor-pointer text-sm font-semibold text-niat-maroon hover:underline">Call list <span aria-hidden="true">→</span></button>} />
       <Tile label="Waiting for a seat" value={s.waiting} tone={s.waiting > 0 ? 'warn' : undefined}
         hint={s.waiting > 0 && oldestWait ? `Longest wait ${duration(minutesSince(oldestWait, now))}` : 'Everyone who arrived has a seat'}
-        action={s.waiting > 0 && <Link to="/admin/teams" className="text-sm font-semibold text-niat-maroon hover:underline">Add seats <span aria-hidden="true">→</span></Link>} />
+        action={s.waiting > 0 && <Link to={href('teams')} className="text-sm font-semibold text-niat-maroon hover:underline">Add seats <span aria-hidden="true">→</span></Link>} />
       <Tile label="Seats left" value={s.seatsLeft} hint={`of ${s.capacity.toLocaleString('en-IN')} seats in open rooms`}
         action={s.capacity > 0 && (
           <div className="h-1.5 w-full rounded-full bg-niat-maroon/15" aria-hidden="true">

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import ConfirmButton from '../../components/ConfirmButton';
 import { api, formatTime, type ApiError } from '../../lib/api';
-import { NoEvent, PageHeader, useAdmin } from './AdminLayout';
+import { NoEvent, PageHeader, useAdmin, useEventHref } from './AdminLayout';
 import { OverflowPanel } from './rooms/OverflowPanel';
 import { OverviewStats } from './rooms/OverviewStats';
 import { RoomDialog, type RoomDialogProps } from './rooms/RoomDialog';
@@ -14,6 +14,7 @@ import { plural, type OverviewRoom, type RoomsOverview } from './rooms/types';
 type DialogState = Omit<RoomDialogProps, 'eventId' | 'eventStatus' | 'eventTeamSize' | 'roomCount' | 'onClose' | 'onSaved'> | null;
 
 export default function Teams() {
+  const href = useEventHref();
   const { event } = useAdmin();
   const [data, setData] = useState<RoomsOverview | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -114,7 +115,7 @@ export default function Teams() {
               {allocating ? 'Allocating…' : `Auto-Allocate${data?.stats.waiting ? ` (${data.stats.waiting})` : ''}`}
             </button>
           )}
-          <Link to="/admin/export" className="btn-secondary">Export</Link>
+          <Link to={href('export')} className="btn-secondary">Export</Link>
         </div>
       )}
     />
@@ -159,7 +160,7 @@ export default function Teams() {
       )}
       {event.status === 'draft' && (
         <p className="mb-4 rounded-xl bg-niat-cream px-4 py-3 text-sm text-niat-text ring-1 ring-niat-gold/40">
-          Draft event: rooms can be planned freely. Tables and seats are created when you activate the event in <Link className="font-semibold text-niat-maroon underline" to="/admin/setup">Event Setup</Link>.
+          Draft event: rooms can be planned freely. Tables and seats are created when you activate the event in <Link className="font-semibold text-niat-maroon underline" to={href('setup')}>Event Setup</Link>.
         </p>
       )}
 
@@ -169,7 +170,7 @@ export default function Teams() {
         <div className="mt-6 card text-center">
           <p className="font-semibold">No participants yet.</p>
           <p className="mt-1 text-sm text-niat-muted">Import a list, or let students register as walk-ins at the gate.</p>
-          <Link to="/admin/import" className="btn-primary mt-4">Import Participants</Link>
+          <Link to={href('import')} className="btn-primary mt-4">Import Participants</Link>
         </div>
       )}
 

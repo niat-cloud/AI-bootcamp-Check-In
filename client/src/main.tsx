@@ -7,6 +7,7 @@ import Home from './pages/checkin/Home';
 
 // Admin pages and the gate kiosk load on demand so the student pages stay small and fast.
 const AdminLayout = lazy(() => import('./pages/admin/AdminLayout'));
+const LegacyEventPage = lazy(() => import('./pages/admin/AdminLayout').then((m) => ({ default: m.LegacyEventPage })));
 const Signup = lazy(() => import('./pages/admin/Signup'));
 const CheckIn = lazy(() => import('./pages/checkin/CheckIn'));
 const Overview = lazy(() => import('./pages/admin/Overview'));
@@ -30,17 +31,28 @@ createRoot(document.getElementById('root')!).render(
           <Route path="/" element={<Home />} />
           <Route path="/admin/signup" element={<Signup />} />
           <Route path="/admin" element={<AdminLayout />}>
-            <Route index element={<Dashboard />} />
+            {/* Layer 1: the events. */}
+            <Route index element={<Events />} />
+            <Route path="events" element={<Navigate to="/admin" replace />} />
+            <Route path="events/new" element={<EventSetup create />} />
+            {/* Layer 2: platform-wide pages. */}
             <Route path="overview" element={<Overview />} />
             <Route path="locations" element={<Locations />} />
             <Route path="admins" element={<Admins />} />
-            <Route path="setup" element={<EventSetup />} />
-            <Route path="import" element={<Import />} />
-            <Route path="participants" element={<Participants />} />
-            <Route path="teams" element={<Teams />} />
-            <Route path="export" element={<Export />} />
-            <Route path="projects" element={<Projects />} />
-            <Route path="events" element={<Events />} />
+            {/* Layer 3: inside one event. */}
+            <Route path="events/:eventId">
+              <Route index element={<Dashboard />} />
+              <Route path="setup" element={<EventSetup />} />
+              <Route path="import" element={<Import />} />
+              <Route path="participants" element={<Participants />} />
+              <Route path="teams" element={<Teams />} />
+              <Route path="projects" element={<Projects />} />
+              <Route path="export" element={<Export />} />
+            </Route>
+            {/* Links from before events had their own URLs. */}
+            {['setup', 'import', 'participants', 'teams', 'projects', 'export'].map((page) => (
+              <Route key={page} path={page} element={<LegacyEventPage page={page} />} />
+            ))}
           </Route>
           <Route path="/gate/:eventId" element={<CheckIn />} />
           {/* Public event page from the QR code, e.g. /hyderabad/18-oct-2026 */}

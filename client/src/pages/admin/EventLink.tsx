@@ -12,7 +12,10 @@ export function EventLink({ event }: { event: EventInfo }) {
   const [poster, setPoster] = useState<string | null>(null);
   const [posterBusy, setPosterBusy] = useState(false);
   const [posterError, setPosterError] = useState<string | null>(null);
-  const url = event.publicPath ? publicUrl(event.publicPath) : null;
+  // A college event has no check-in: its link is the project page, and there's no gate or seat poster.
+  const college = !event.checkinEnabled;
+  const path = event.publicPath ? (college ? `${event.publicPath}/project` : event.publicPath) : null;
+  const url = path ? publicUrl(path) : null;
   const subtitle = posterSubtitle(event.locationName, event.name);
   const date = posterDate(event.date);
 
@@ -28,13 +31,13 @@ export function EventLink({ event }: { event: EventInfo }) {
 
   // A small preview of the entrance poster, redrawn whenever the link or event name changes.
   useEffect(() => {
-    if (!url) return;
+    if (!url || college) return;
     let cancelled = false;
     renderSeatPoster({ url, subtitle, date }, 360)
       .then((c) => { if (!cancelled) setPoster(c.toDataURL('image/png')); })
       .catch(() => { if (!cancelled) setPoster(null); });
     return () => { cancelled = true; };
-  }, [url, subtitle, date]);
+  }, [url, subtitle, date, college]);
 
   if (!url) {
     return (
@@ -84,10 +87,12 @@ export function EventLink({ event }: { event: EventInfo }) {
             : <div className="grid h-38 w-38 place-items-center text-xs text-niat-muted">Making QR…</div>}
         </div>
         <div className="min-w-0 flex-1">
-          <h2 className="text-lg font-semibold">Student check-in link</h2>
+          <h2 className="text-lg font-semibold">{college ? 'Project submission link' : 'Student check-in link'}</h2>
           <p className="mt-1 text-sm text-niat-muted">
-            Print the QR code at the entrance. Students scan it, enter their phone number, confirm their details and get their seat.
-            {event.status === 'draft' && ' The page shows "check-in opens soon" until you activate the event.'}
+            {college
+              ? 'Share it (or show the QR) in the classrooms at submission time. Each team’s lead opens it, adds their teammates and submits the project. For one classroom’s own QR, use Projects → Show QR on screen.'
+              : 'Print the QR code at the entrance. Students scan it, enter their phone number, confirm their details and get their seat.'}
+            {event.status === 'draft' && (college ? ' The page opens once you activate the event.' : ' The page shows "check-in opens soon" until you activate the event.')}
           </p>
           <div className="mt-3 flex min-w-0 items-center gap-2 rounded-xl border border-niat-line bg-niat-warm-white px-3 py-2">
             <span className="min-w-0 flex-1 truncate font-mono text-sm text-niat-text" title={url}>{url}</span>
@@ -97,15 +102,15 @@ export function EventLink({ event }: { event: EventInfo }) {
           </div>
           <div className="mt-3 flex flex-wrap gap-2">
             {qr && <a className="btn-secondary py-2 text-sm" href={qr} download={fileName}>Download QR (PNG)</a>}
-            <a className="btn-secondary py-2 text-sm" href={event.publicPath!} target="_blank" rel="noopener noreferrer">Open Student Page ↗</a>
-            {event.status !== 'completed' && (
+            <a className="btn-secondary py-2 text-sm" href={path!} target="_blank" rel="noopener noreferrer">{college ? 'Open Project Page ↗' : 'Open Student Page ↗'}</a>
+            {event.status !== 'completed' && !college && (
               <a className="btn-secondary py-2 text-sm" href={`/gate/${event.id}`} target="_blank" rel="noopener noreferrer">Open Gate Kiosk ↗</a>
             )}
           </div>
         </div>
       </div>
 
-      <div className="mt-5 flex flex-col gap-4 border-t border-niat-line pt-5 sm:flex-row sm:items-center">
+      {!college && <div className="mt-5 flex flex-col gap-4 border-t border-niat-line pt-5 sm:flex-row sm:items-center">
         <div className="mx-auto w-30 shrink-0 overflow-hidden rounded-lg border border-niat-line bg-white shadow-sm sm:mx-0">
           {poster
             ? <img src={poster} alt="Find your seat poster preview" className="block h-auto w-full" />
@@ -125,7 +130,7 @@ export function EventLink({ event }: { event: EventInfo }) {
             {posterError && <span className="text-sm text-red-700">{posterError}</span>}
           </div>
         </div>
-      </div>
+      </div>}
     </div>
   );
 }

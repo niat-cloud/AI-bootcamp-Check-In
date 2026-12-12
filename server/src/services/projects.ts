@@ -1,8 +1,9 @@
 import { z } from 'zod';
-import { pool, withTransaction } from '../db/pool.js';
+import { pool, withTransaction, type Db } from '../db/pool.js';
 import { AppError, badRequest, notFound } from '../lib/errors.js';
 import { AiRateLimitError, aiConfigured, evaluateProject } from '../lib/evaluator.js';
-import { normalizePhone } from '../lib/phone.js';
+import { seatLabelsFor } from '../lib/allocation.js';
+import { maskPhone, normalizePhone } from '../lib/phone.js';
 import { assertReachable, capturePage, normalizeProjectUrl } from '../lib/projectPage.js';
 import { CRITERIA, MAX_TOTAL, PROJECT_THEMES, RUBRIC_VERSION } from '../lib/rubric.js';
 import { logAllocation } from './rooms.js';
@@ -42,7 +43,7 @@ const ACTIVE_TEAMS = `
 
 // ---- Student side ----
 
-export async function publicRooms(eventId: number, prefix: string) {
+export async function publicRooms(eventId: number, prefix: string, college = false) {
   const { rows } = await pool.query(
     `SELECT r.id AS room_id, r.name AS room, r.projects_status, r.projects_deadline,
        t.id AS team_id, t.team_number, ps.id IS NOT NULL AS submitted,
@@ -64,6 +65,25 @@ export async function publicRooms(eventId: number, prefix: string) {
         id: r.team_id, teamNumber: r.team_number, name: `${prefix} ${r.team_number}`, members: r.members, submitted: r.submitted,
       });
     }
+  }
+  if (college) {
+    // A college event's teams only exist once they've submitted: the classrooms with students on the list
+    // are the ones that submit, and each shows how many of its students are in a team so far.
+    const { rows: counts } = await pool.query(
+      `SELECT r.id, COALESCE(r.team_size, e.team_size) AS team_size,
+         COUNT(ep.id)::int AS students, COUNT(ep.team_id)::int AS in_teams
+       FROM rooms r JOIN events e ON e.id = r.event_id
+       LEFT JOIN event_participants ep ON ep.room_id = r.id AND ep.event_id = r.event_id
+       WHERE r.event_id = $1 AND r.is_active GROUP BY r.id, e.team_size`,
+      [eventId],
+    );
+    const byRoom = new Map(counts.map((c) => [c.id, c]));
+    return [...rooms.values()]
+      .map((room) => {
+        const c = byRoom.get(room.id);
+        return { ...room, teamSize: c?.team_size ?? 0, students: c?.students ?? 0, inTeams: c?.in_teams ?? 0 };
+      })
+      .filter((room) => room.students > 0);
   }
   // Rooms without seated teams have nothing to submit.
   return [...rooms.values()].filter((room) => room.teams.length);
@@ -173,6 +193,157 @@ export async function submitProject(eventId: number, teamId: number, v: Submissi
     );
     if (!saved) throw alreadySubmittedError();
     return { late: saved.is_late as boolean };
+  });
+}
+
+// ---- College events: no check-in, the team lead forms the team when submitting ----
+
+const notOnListError = () => new AppError(404, 'NOT_ON_LIST',
+  'This number isn’t on your college’s list for this event. Use the number you gave your college, or ask your instructor.');
+
+/** A student on the college's list, found by their own phone number. */
+async function rosterStudent(db: Db, eventId: number, rawPhone: string, lock = false) {
+  const phone = normalizePhone(rawPhone);
+  if (!phone) throw new AppError(400, 'INVALID_PHONE', 'Enter a valid 10-digit mobile number.');
+  const { rows: [student] } = await db.query(
+    `SELECT ep.id, ep.room_id, ep.team_id, p.name, r.name AS room
+     FROM event_participants ep JOIN participants p ON p.id = ep.participant_id
+     LEFT JOIN rooms r ON r.id = ep.room_id
+     WHERE ep.event_id = $1 AND p.phone = $2${lock ? ' FOR UPDATE OF ep' : ''}`,
+    [eventId, phone],
+  );
+  if (!student) throw notOnListError();
+  return student as { id: number; room_id: number | null; team_id: number | null; name: string; room: string | null };
+}
+
+const wrongRoomError = (room: string | null) => new AppError(409, 'WRONG_ROOM', room
+  ? `Your college’s list has you in ${room}. Go back and choose ${room}.`
+  : 'Your college’s list doesn’t give you a classroom. Ask your instructor.');
+
+async function collegeRoom(db: Db, eventId: number, roomId: number, lock = false) {
+  const { rows: [room] } = await db.query(
+    `SELECT r.id, r.name, r.projects_status, r.projects_deadline, COALESCE(r.team_size, e.team_size) AS team_size, e.seat_labels
+     FROM rooms r JOIN events e ON e.id = r.event_id
+     WHERE r.id = $1 AND r.event_id = $2 AND r.is_active${lock ? ' FOR UPDATE OF r' : ''}`,
+    [roomId, eventId],
+  );
+  if (!room) throw notFound('Classroom');
+  return room as { id: number; name: string; projects_status: ProjectsStatus; projects_deadline: string | null; team_size: number; seat_labels: string[] };
+}
+
+/**
+ * Step 1 for the team lead: their own number. If they are already in a team, the page shows that team's
+ * submission; otherwise they go on to add their teammates.
+ */
+export async function collegeLead(eventId: number, roomId: number, phone: string) {
+  const room = await collegeRoom(pool, eventId, roomId);
+  const student = await rosterStudent(pool, eventId, phone);
+  if (student.team_id) return { teamId: student.team_id, lead: null };
+  if (student.room_id !== roomId) throw wrongRoomError(student.room);
+  return {
+    teamId: null,
+    lead: { id: student.id, name: student.name },
+    teamSize: room.team_size,
+    roomStatus: room.projects_status,
+    deadline: room.projects_deadline,
+    themes: PROJECT_THEMES,
+  };
+}
+
+/**
+ * The lead's classmates, to add as teammates: everyone on the list in the same classroom, with the last four
+ * digits of their number so two students with the same name can be told apart. Only a student of that
+ * classroom (proven by their own number) can see the list. With q set to a full mobile number, returns just
+ * that classmate.
+ */
+export async function collegeClassmates(eventId: number, roomId: number, phone: string, q?: string) {
+  const lead = await collegeLead(eventId, roomId, phone);
+  if (!lead.lead) throw alreadySubmittedError();
+  const exact = q ? normalizePhone(q) : null;
+  const { rows } = await pool.query(
+    `SELECT ep.id, p.name, p.phone, ep.team_id IS NOT NULL AS in_team
+     FROM event_participants ep JOIN participants p ON p.id = ep.participant_id
+     WHERE ep.event_id = $1 AND ep.room_id = $2 AND ep.id <> $3${exact ? ' AND p.phone = $4' : ''}
+     ORDER BY lower(p.name)`,
+    exact ? [eventId, roomId, lead.lead.id, exact] : [eventId, roomId, lead.lead.id],
+  );
+  return rows.map((r) => ({ id: r.id as number, name: r.name as string, phone: maskPhone(r.phone), inTeam: r.in_team as boolean }));
+}
+
+export const collegeSubmissionInput = submissionInput.omit({ memberId: true }).extend({
+  memberIds: z.array(z.coerce.number().int().positive()).max(7, 'Too many teammates').default([]),
+});
+export type CollegeSubmissionInput = z.infer<typeof collegeSubmissionInput>;
+
+/**
+ * The team lead submits for the team they form here: the lead plus the classmates they picked become a new
+ * team in their classroom (numbered after the room's last team, with a seat each so every admin page shows
+ * them), and the project is saved, all in one transaction. The classroom row is locked, so two leads picking
+ * the same classmate at the same moment can't both get them: the second is told to pick again.
+ */
+export async function submitCollegeProject(eventId: number, roomId: number, v: CollegeSubmissionInput) {
+  const url = normalizeProjectUrl(v.projectUrl);
+  // Cheap checks first, so a wrong number or a closed room is reported before the link is fetched.
+  const room = await collegeRoom(pool, eventId, roomId);
+  if (room.projects_status !== 'open') throw closedError(room.projects_status);
+  await collegeLead(eventId, roomId, v.phone);
+  await assertReachable(url);
+
+  return withTransaction(async (client) => {
+    const room = await collegeRoom(client, eventId, roomId, true);
+    if (room.projects_status !== 'open') throw closedError(room.projects_status);
+    const lead = await rosterStudent(client, eventId, v.phone, true);
+    if (lead.team_id) throw alreadySubmittedError();
+    if (lead.room_id !== roomId) throw wrongRoomError(lead.room);
+
+    const teammateIds = [...new Set(v.memberIds)].filter((id) => id !== lead.id);
+    if (teammateIds.length + 1 > room.team_size) {
+      throw badRequest(`A team has at most ${room.team_size} students, including you. Remove ${teammateIds.length + 1 - room.team_size}.`);
+    }
+    const { rows: mates } = teammateIds.length
+      ? await client.query(
+        `SELECT ep.id, ep.room_id, ep.team_id, p.name FROM event_participants ep JOIN participants p ON p.id = ep.participant_id
+         WHERE ep.event_id = $1 AND ep.id = ANY($2::int[]) ORDER BY ep.id FOR UPDATE OF ep`,
+        [eventId, teammateIds])
+      : { rows: [] };
+    if (mates.length !== teammateIds.length) throw badRequest('One of your teammates isn’t on the list any more. Add your teammates again.');
+    const elsewhere = mates.find((m) => m.room_id !== roomId);
+    if (elsewhere) throw badRequest(`${shortName(elsewhere.name)} is in a different classroom, so they can’t be in your team.`);
+    const taken = mates.filter((m) => m.team_id);
+    if (taken.length) {
+      throw new AppError(409, 'TEAMMATE_TAKEN',
+        `${taken.map((m) => shortName(m.name)).join(', ')} ${taken.length > 1 ? 'are' : 'is'} already in another team that has submitted. Remove them and try again.`);
+    }
+
+    const late = room.projects_deadline !== null && new Date(room.projects_deadline).getTime() < Date.now();
+    const { rows: [{ next }] } = await client.query(
+      'SELECT COALESCE(MAX(team_number), 0)::int + 1 AS next FROM teams WHERE room_id = $1', [roomId]);
+    const members = [lead.id, ...teammateIds];
+    const { rows: [team] } = await client.query(
+      'INSERT INTO teams (event_id, room_id, team_number, capacity) VALUES ($1, $2, $3, $4) RETURNING id',
+      [eventId, roomId, next, members.length],
+    );
+    // The lead takes the first seat; teammates follow in the order they were added.
+    const labels = seatLabelsFor(room.team_size, room.seat_labels).slice(0, members.length);
+    await client.query(
+      `INSERT INTO seats (event_id, team_id, label, position, status, event_participant_id)
+       SELECT $1, $2, u.label, u.ord, 'assigned', u.ep_id
+       FROM unnest($3::text[], $4::int[]) WITH ORDINALITY AS u (label, ep_id, ord)`,
+      [eventId, team.id, labels, members],
+    );
+    await client.query(
+      `UPDATE event_participants ep SET seat_id = s.id, seat_label = s.label, team_id = s.team_id,
+         status = 'checked_in', check_in_time = COALESCE(ep.check_in_time, now()), assigned_at = now()
+       FROM seats s WHERE s.team_id = $1 AND s.event_participant_id = ep.id`,
+      [team.id],
+    );
+    await client.query(
+      `INSERT INTO project_submissions (event_id, room_id, team_id, project_name, theme, problem_statement, project_url, submitted_by, is_late, team_name)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      [eventId, roomId, team.id, v.projectName, v.theme, v.problemStatement, url, lead.id, late, v.teamName],
+    );
+    await logAllocation(client, eventId, 'college_team.submitted', { roomId, teamId: team.id, teamNumber: next, members });
+    return { teamId: team.id as number, late };
   });
 }
 
@@ -311,8 +482,8 @@ function rankRoom(projects: ProjectRow[]) {
     || new Date(a.submittedAt).getTime() - new Date(b.submittedAt).getTime());
 }
 
-export async function projectsOverview(eventId: number, prefix: string) {
-  const [{ rows: rooms }, { rows: teams }, { rows: subs }] = await Promise.all([
+export async function projectsOverview(eventId: number, prefix: string, college = false) {
+  const [{ rows: rooms }, { rows: teams }, { rows: subs }, { rows: roster }] = await Promise.all([
     pool.query<{ id: number; name: string; status: ProjectsStatus; deadline: string | null; resultsLockedAt: string | null }>(
       `SELECT id, name, projects_status AS status, projects_deadline AS deadline, results_locked_at AS "resultsLockedAt"
        FROM rooms WHERE event_id = $1 AND is_active ORDER BY priority`,
@@ -342,6 +513,15 @@ export async function projectsOverview(eventId: number, prefix: string) {
        WHERE ps.event_id = $1`,
       [eventId],
     ),
+    // College events: everyone on the list, by classroom, to show who isn't in a submitted team yet.
+    college
+      ? pool.query<{ room_id: number; name: string; in_team: boolean; team_size: number }>(
+        `SELECT ep.room_id, p.name, ep.team_id IS NOT NULL AS in_team, COALESCE(r.team_size, e.team_size) AS team_size
+         FROM event_participants ep JOIN participants p ON p.id = ep.participant_id
+         JOIN rooms r ON r.id = ep.room_id JOIN events e ON e.id = ep.event_id
+         WHERE ep.event_id = $1 ORDER BY lower(p.name)`,
+        [eventId])
+      : Promise.resolve({ rows: [] as { room_id: number; name: string; in_team: boolean; team_size: number }[] }),
   ]);
 
   const teamById = new Map(teams.map((t) => [t.id, t]));
@@ -417,13 +597,21 @@ export async function projectsOverview(eventId: number, prefix: string) {
       evaluating: subs.filter((s) => s.eval_status === 'evaluating').length,
       failed: subs.filter((s) => s.eval_status === 'failed').length,
     },
+    college,
     rooms: rooms.map((room) => {
       const roomTeams = teams.filter((t) => t.room_id === room.id);
       const roomProjects = rankRoom(projects.filter((p) => p.roomId === room.id));
+      const students = roster.filter((s) => s.room_id === room.id);
+      const notInTeam = students.filter((s) => !s.in_team).map((s) => s.name);
+      // College teams only exist once submitted, so the teams expected are the ones already in plus the
+      // students still without a team, grouped at the room's team size.
+      const expectedTeams = roomTeams.length + Math.ceil(notInTeam.length / Math.max(1, students[0]?.team_size ?? 1));
       return {
         ...room,
         deadlinePassed: room.deadline ? new Date(room.deadline).getTime() < now : false,
-        teamCount: roomTeams.length,
+        teamCount: college ? expectedTeams : roomTeams.length,
+        students: students.length,
+        notInTeam,
         submittedCount: roomProjects.length,
         lateCount: roomProjects.filter((p) => p.isLate).length,
         evaluatedCount: roomProjects.filter((p) => p.evalStatus === 'evaluated').length,
@@ -500,10 +688,23 @@ export async function reviewSubmission(eventId: number, id: number, v: z.infer<t
 export async function deleteSubmission(eventId: number, id: number, actor: string) {
   const s = await loadSubmission(eventId, id);
   if (s.results_locked_at) throw lockedError();
-  const { rows: [gone] } = await pool.query(
-    'DELETE FROM project_submissions WHERE id = $1 RETURNING event_id, room_id, team_id, project_name, project_url', [id]);
-  await logAllocation(pool, eventId, 'project_submission_removed', gone ?? { id }, actor);
-  return { ok: true };
+  return withTransaction(async (client) => {
+    const { rows: [gone] } = await client.query(
+      'DELETE FROM project_submissions WHERE id = $1 RETURNING event_id, room_id, team_id, project_name, project_url', [id]);
+    // A college team was formed by its submission: undo it, so its students can form a team and submit again.
+    const { rows: [event] } = await client.query('SELECT checkin_enabled FROM events WHERE id = $1', [eventId]);
+    if (gone && event && !event.checkin_enabled) {
+      await client.query(
+        `UPDATE event_participants SET seat_id = NULL, seat_label = NULL, team_id = NULL, status = 'registered',
+           check_in_time = NULL, assigned_at = NULL
+         WHERE team_id = $1`,
+        [gone.team_id],
+      );
+      await client.query('DELETE FROM teams WHERE id = $1', [gone.team_id]);
+    }
+    await logAllocation(client, eventId, 'project_submission_removed', { ...(gone ?? { id }), teamDissolved: Boolean(event && !event.checkin_enabled) }, actor);
+    return { ok: true };
+  });
 }
 
 export async function requeueSubmission(eventId: number, id: number) {

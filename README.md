@@ -48,6 +48,16 @@ npm run dev                 # API on :4000, web app on http://localhost:5173
 
 Several events (in different locations, or the same one) can be live at the same time. Each event has its own lock, so they never slow each other down.
 
+## College events (no check-in)
+
+For a group from one college (for example 200 students who sit in their own classrooms), choose **College event (no check-in)** under *Kind of event* in Event Setup. It is fixed once the event is activated.
+
+1. **Import the college's list** with Name, Phone and **Classroom** (School/College, Class and Source are optional). Each classroom name becomes a room of the event. Rows without a classroom are not imported.
+2. **Activate.** No tables or seats are created, and the event link opens the project page directly (there is no check-in).
+3. **Projects → Open submissions** per classroom, as for any event.
+4. **One student per team (the lead) submits:** they choose their classroom, enter their own number (it must be on the list for that classroom), add their teammates from the classroom's list (search by name, the last 4 digits or the full number), then fill in the project and submit. Teams have up to *Team size* students. Classmates already in a submitted team can't be picked again. The team appears as *Team 1, Team 2 …* in its classroom, and AI scoring, judging, winners and export work as usual.
+5. The Projects page shows, per classroom, the students **not in a team yet**. Removing a team's submission also dissolves the team, so its students can form a team and submit again.
+
 ## How seats are allocated
 
 - **Tables:** each room holds `floor(capacity / team size)` full tables, plus one smaller table for any leftover seats. Table numbers restart at Team 1 in every room.

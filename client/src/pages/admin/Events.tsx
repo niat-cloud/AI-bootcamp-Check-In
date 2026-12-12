@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import ConfirmButton from '../../components/ConfirmButton';
 import { api, formatDate, type EventInfo, type LocationInfo } from '../../lib/api';
-import { PageHeader, statusBadge, useAdmin } from './AdminLayout';
+import { lastEventId, PageHeader, statusBadge } from './AdminLayout';
 import { DateTile, EmptyState, Icons, Meter } from './kit';
 
 const byDate = (a: EventInfo, b: EventInfo) => a.date.localeCompare(b.date);
@@ -13,7 +13,8 @@ const GROUPS: { status: EventInfo['status']; title: string; sort: (a: EventInfo,
 ];
 
 export default function Events() {
-  const { event: selected, selectEvent, reload } = useAdmin();
+  // The event opened last on this device gets a "Last opened" mark, so it's easy to go back to.
+  const lastOpened = lastEventId();
   const [events, setEvents] = useState<EventInfo[] | null>(null);
   const [locations, setLocations] = useState<LocationInfo[]>([]);
   const [locationId, setLocationId] = useState('');
@@ -25,8 +26,8 @@ export default function Events() {
 
   return (
     <div>
-      <PageHeader title="All Events" subtitle="Every event has its own link, seating and attendance. Open one to manage it."
-        actions={<button className="btn-primary" onClick={() => navigate('/admin/setup', { state: { create: true } })}>+ New Event</button>} />
+      <PageHeader title="Events" subtitle="Open an event to manage it: its dashboard, setup, participants, rooms, projects and export are all inside."
+        actions={<button className="btn-primary" onClick={() => navigate('/admin/events/new')}>+ New Event</button>} />
       {locations.length > 1 && (
         <div className="mb-4 flex items-center gap-2">
           <label htmlFor="event-location" className="text-sm font-semibold text-niat-muted">Location</label>
@@ -42,7 +43,7 @@ export default function Events() {
         </div>
       ) : events.length === 0 ? (
         <EmptyState icon={Icons.calendar} title="No events yet"
-          action={<button className="btn-primary" onClick={() => navigate('/admin/setup', { state: { create: true } })}>Create the first event</button>}>
+          action={<button className="btn-primary" onClick={() => navigate('/admin/events/new')}>Create the first event</button>}>
           Each event gets its own check-in link, QR poster, rooms and teams.
         </EmptyState>
       ) : (
@@ -59,7 +60,7 @@ export default function Events() {
                 </h2>
                 <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
                   {list.map((e) => {
-                    const isSelected = selected?.id === e.id;
+                    const isSelected = lastOpened === e.id;
                     const people = e.participantCount ?? 0;
                     const seated = e.checkedInCount ?? 0;
                     return (
@@ -107,14 +108,14 @@ export default function Events() {
                             <ConfirmButton className="cursor-pointer rounded-lg px-2 py-1 text-[13px] font-semibold text-niat-muted hover:bg-niat-pink hover:text-niat-maroon"
                               confirmText="Delete this draft?" onConfirm={async () => {
                                 await api(`/events/${e.id}`, { method: 'DELETE' });
-                                if (isSelected) selectEvent(null);
                                 await load();
-                                await reload();
                               }}>Delete draft</ConfirmButton>
                           ) : <span className="text-xs text-niat-muted">{formatDate(e.date)}</span>}
-                          {isSelected
-                            ? <span className="inline-flex items-center gap-1 rounded-full bg-niat-pink px-2.5 py-1 text-xs font-bold text-niat-maroon">{Icons.check} Open now</span>
-                            : <button className="btn-secondary py-1.5 text-sm group-hover:border-niat-maroon/30" onClick={() => { selectEvent(e.id); navigate('/admin'); }}>Open {Icons.arrow}</button>}
+                          <span className="flex items-center gap-2">
+                            {isSelected && <span className="text-xs font-semibold text-niat-muted">Last opened</span>}
+                            <button className={`${isSelected ? 'btn-primary' : 'btn-secondary group-hover:border-niat-maroon/30'} py-1.5 text-sm`}
+                              onClick={() => navigate(`/admin/events/${e.id}`)}>Open {Icons.arrow}</button>
+                          </span>
                         </div>
                       </article>
                     );

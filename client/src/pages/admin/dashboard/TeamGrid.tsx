@@ -1,3 +1,4 @@
+import { useEventHref } from '../AdminLayout';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { plural, type DashboardData, type Team } from './data';
@@ -10,6 +11,7 @@ const stateOf = (t: Team): Exclude<Filter, 'all'> =>
 
 /** Every table, grouped by room (team numbers restart in each room). */
 export function TeamGrid({ data }: { data: DashboardData }) {
+  const href = useEventHref();
   const [filter, setFilter] = useState<Filter>('all');
   // Kept by id, so the open dialog follows live updates.
   const [openId, setOpenId] = useState<number | null>(null);
@@ -29,7 +31,7 @@ export function TeamGrid({ data }: { data: DashboardData }) {
             { value: 'full', label: `Full ${count('full')}` },
             { value: 'empty', label: `Empty ${count('empty')}` },
           ]} />
-          <PageLink to="/admin/teams">Seat table</PageLink>
+          <PageLink to={href('teams')}>Seat table</PageLink>
         </>
       }>
       {data.teams.length === 0 ? (
@@ -91,6 +93,7 @@ function TeamTile({ team: t, onOpen }: { team: Team; onOpen: () => void }) {
 }
 
 function TeamDialog({ team, roomName, onClose }: { team: Team; roomName: string; onClose: () => void }) {
+  const href = useEventHref();
   const closeRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     closeRef.current?.focus();
@@ -122,7 +125,7 @@ function TeamDialog({ team, roomName, onClose }: { team: Team; roomName: string;
           ))}
         </ul>
         <div className="mt-5 flex justify-end gap-2">
-          <Link to="/admin/teams" className="btn-secondary px-3 py-1.5 text-sm">Open Rooms & Teams</Link>
+          <Link to={href('teams')} className="btn-secondary px-3 py-1.5 text-sm">Open Rooms & Teams</Link>
           <button type="button" onClick={onClose} className="btn-primary px-3 py-1.5 text-sm">Done</button>
         </div>
       </div>

@@ -1,3 +1,4 @@
+import { useEventHref } from '../AdminLayout';
 import { Link } from 'react-router-dom';
 import { pct, plural, type Breakdown, type SourceRow } from './data';
 import { Card, Empty, RegisteredArrivedBar } from './ui';
@@ -16,6 +17,7 @@ export function SourcePerformance({ sources, withoutSource, onPick }: {
   withoutSource: number;
   onPick: (key: string) => void;
 }) {
+  const href = useEventHref();
   const ranked = sources.filter((s) => s.kind !== 'walk_in').sort((a, b) => rate(b) - rate(a) || b.registered - a.registered);
   const walkIn = sources.find((s) => s.kind === 'walk_in');
   const comparable = ranked.filter((s) => s.kind === 'source' && s.registered >= MIN_FOR_RANKING);
@@ -56,7 +58,7 @@ export function SourcePerformance({ sources, withoutSource, onPick }: {
       {withoutSource > 0 && (
         <p className="mt-4 rounded-xl bg-niat-warm-white px-4 py-3 text-sm text-niat-muted">
           {plural(withoutSource, 'imported registration has', 'imported registrations have')} no source and {withoutSource === 1 ? 'shows' : 'show'} as “Not specified”.{' '}
-          <Link to="/admin/import" className="font-semibold text-niat-maroon hover:underline">Re-import with a Source column</Link> to fill it in.
+          <Link to={href('import')} className="font-semibold text-niat-maroon hover:underline">Re-import with a Source column</Link> to fill it in.
         </p>
       )}
     </Card>

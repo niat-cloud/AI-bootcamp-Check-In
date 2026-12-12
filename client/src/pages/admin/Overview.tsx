@@ -46,7 +46,7 @@ const REFRESH_MS = 20_000;
 
 /** Every location at a glance: what's live right now, and how each location is doing over time. */
 export default function Overview() {
-  const { user, selectEvent } = useAdmin();
+  const { user } = useAdmin();
   const navigate = useNavigate();
   const [data, setData] = useState<OverviewData | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -63,10 +63,8 @@ export default function Overview() {
     return () => clearInterval(timer);
   }, [load]);
 
-  const open = (eventId: number, to = '/admin') => {
-    selectEvent(eventId);
-    navigate(to);
-  };
+  /** Opens a page of an event: '/admin' is its dashboard, '/admin/teams' its Rooms & Teams. */
+  const open = (eventId: number, to = '/admin') => navigate(`/admin/events/${eventId}${to.replace(/^\/admin/, '')}`);
 
   const isSuper = user.role === 'super_admin';
   const title = isSuper ? 'All Locations' : user.locations.length > 1 ? 'My Locations' : user.locations[0]?.name ?? 'My Location';

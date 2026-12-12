@@ -1,13 +1,13 @@
 import ConfirmButton from '../../components/ConfirmButton';
 import { useEffect, useMemo, useState } from 'react';
 import { api, type EventInfo } from '../../lib/api';
-import { downloadCsv, FIELDS, guessMapping, normalizePhone, parseFile, type FieldKey, type ParsedSheet } from '../../lib/parseSheet';
+import { downloadCsv, fieldsFor, guessMapping, normalizePhone, parseFile, type FieldKey, type ParsedSheet } from '../../lib/parseSheet';
 import { NoEvent, PageHeader, useAdmin } from './AdminLayout';
 import { EmptyState, Icons } from './kit';
 
 /** A blank file with the right headings, so the team fills the list in a shape the import reads first time. */
-function downloadTemplate() {
-  const header = FIELDS.map((f) => f.label).join(',');
+function downloadTemplate(college: boolean) {
+  const header = fieldsFor(college).map((f) => f.label).join(',');
   const url = URL.createObjectURL(new Blob(['\uFEFF' + header + '\r\n'], { type: 'text/csv;charset=utf-8' }));
   const a = document.createElement('a');
   a.href = url;
@@ -45,10 +45,11 @@ interface ImportSummary {
   alreadyRegistered: number;
   newPeople: number;
   returningPeople: number;
+  classroomsCreated?: number;
   rejected: { rowNumber: number; name: string; phone: string; reason: string }[];
 }
 
-type Issue = 'Empty row' | 'Missing name' | 'Missing phone number' | 'Invalid phone number' | 'Duplicate phone in file';
+type Issue = 'Empty row' | 'Missing name' | 'Missing phone number' | 'Invalid phone number' | 'Duplicate phone in file' | 'Missing classroom';
 
 export default function Import() {
   const { event } = useAdmin();
@@ -60,6 +61,8 @@ export default function Import() {
   const [summary, setSummary] = useState<ImportSummary | null>(null);
   const [participantCount, setParticipantCount] = useState<number | null>(null);
   const [dragging, setDragging] = useState(false);
+  const college = event?.checkinEnabled === false;
+  const FIELDS = fieldsFor(college);
 
   const [importsKey, setImportsKey] = useState(0);
   const loadCount = () => {
@@ -96,6 +99,7 @@ export default function Import() {
       const values = {
         name: get('name'), phone: get('phone'), schoolCollege: get('schoolCollege'), className: get('className'),
         parentPhone: get('parentPhone'), parentName: get('parentName'), location: get('location'), source: get('source'),
+        classroom: college ? get('classroom') : '',
       };
       let issue: Issue | null = null;
       const phone = normalizePhone(values.phone);
@@ -104,15 +108,17 @@ export default function Import() {
       else if (!values.phone) issue = 'Missing phone number';
       else if (!phone) issue = 'Invalid phone number';
       else if (seen.has(phone)) issue = 'Duplicate phone in file';
+      else if (college && !values.classroom) issue = 'Missing classroom';
       if (phone && !seen.has(phone) && !issue) seen.set(phone, r.rowNumber);
       return { rowNumber: r.rowNumber, ...values, issue };
     });
-  }, [sheet, mapping]);
+  }, [sheet, mapping, college]);
 
   const valid = analysed?.filter((r) => !r.issue) ?? [];
   const problems = analysed?.filter((r) => r.issue) ?? [];
   const missingRequired = mapping ? FIELDS.filter((f) => f.required && mapping[f.key] < 0) : [];
-  const withoutSource = mapping && mapping.source >= 0 ? valid.filter((r) => !r.source).length : 0;
+  const withoutSource = !college && mapping && mapping.source >= 0 ? valid.filter((r) => !r.source).length : 0;
+  const classrooms = college ? new Set(valid.map((r) => r.classroom.trim().replace(/\s+/g, ' ').toLowerCase())).size : 0;
 
   const doImport = async () => {
     if (!event || !analysed) return;
@@ -148,7 +154,7 @@ export default function Import() {
       <PageHeader
         title="Import Participants"
         subtitle={<>{event.name} · <b className="font-semibold text-niat-text tabular-nums">{participantCount ?? '…'}</b> participants registered</>}
-        actions={<button type="button" className="btn-secondary" onClick={downloadTemplate}>{Icons.download} Blank template</button>}
+        actions={<button type="button" className="btn-secondary" onClick={() => downloadTemplate(college)}>{Icons.download} Blank template</button>}
       />
 
       <Steps current={summary ? 3 : sheet ? 1 : 0} />
@@ -185,6 +191,7 @@ export default function Import() {
             <div>
               <h2 className="text-lg font-semibold">{file?.name}</h2>
               <p className="mt-1 text-3xl font-bold tabular-nums">{valid.length} <span className="text-lg font-semibold text-niat-muted">students ready</span></p>
+              {college && valid.length > 0 && <p className="mt-1 text-niat-muted">in <b className="text-niat-text tabular-nums">{classrooms}</b> classroom{classrooms === 1 ? '' : 's'}</p>}
               {problems.length > 0 && <p className="mt-1 text-amber-700">{problems.length} row{problems.length > 1 ? 's' : ''} need attention (listed below — they will not be imported)</p>}
             </div>
             <button className="btn-primary px-6 py-3 text-lg" disabled={busy || valid.length === 0 || missingRequired.length > 0} onClick={doImport}>
@@ -210,7 +217,9 @@ export default function Import() {
           {missingRequired.length > 0 && (
             <p className="mt-3 text-sm text-rose-600">Choose a column for: {missingRequired.map((f) => f.label).join(', ')}</p>
           )}
-          <p className="mt-3 text-sm text-niat-muted">Source is only visible to admins. Students never see it when they check in.</p>
+          {college
+            ? <p className="mt-3 text-sm text-niat-muted">Each new classroom name becomes a classroom of this event. Students can only team up with classmates in the same classroom.</p>
+            : <p className="mt-3 text-sm text-niat-muted">Source is only visible to admins. Students never see it when they check in.</p>}
           {withoutSource > 0 && (
             <p className="mt-1 text-sm text-amber-700">
               {withoutSource} student{withoutSource > 1 ? 's have' : ' has'} no source in the file. They will be imported and shown as “Not specified” on the dashboard.
@@ -218,7 +227,7 @@ export default function Import() {
           )}
 
           <h3 className="mt-6 font-semibold">Preview (first 8 rows)</h3>
-          <PreviewTable rows={valid.slice(0, 8)} />
+          <PreviewTable rows={valid.slice(0, 8)} college={college} />
 
           {problems.length > 0 && (
             <>
@@ -226,10 +235,10 @@ export default function Import() {
                 <h3 className="font-semibold text-amber-800">Rows that need attention ({problems.length})</h3>
                 <button className="btn-secondary text-sm" onClick={() => downloadCsv('rows-to-fix.csv', problems.map((p) => ({
                   Row: p.rowNumber, Issue: p.issue, Name: p.name, Phone: p.phone, 'School/College': p.schoolCollege, Class: p.className,
-                  Area: p.location, Source: p.source,
+                  Area: p.location, Source: p.source, ...(college ? { Classroom: p.classroom } : {}),
                 })))}>Download list</button>
               </div>
-              <PreviewTable rows={problems.slice(0, 50)} showIssue />
+              <PreviewTable rows={problems.slice(0, 50)} showIssue college={college} />
               {problems.length > 50 && <p className="mt-2 text-sm text-niat-muted">…and {problems.length - 50} more (download the list to see all).</p>}
             </>
           )}
@@ -243,15 +252,16 @@ export default function Import() {
   );
 }
 
-function PreviewTable({ rows, showIssue }: {
-  rows: { rowNumber: number; name: string; phone: string; schoolCollege: string; className: string; location: string; source: string; issue: string | null }[];
+function PreviewTable({ rows, showIssue, college }: {
+  rows: { rowNumber: number; name: string; phone: string; schoolCollege: string; className: string; location: string; source: string; classroom: string; issue: string | null }[];
   showIssue?: boolean;
+  college?: boolean;
 }) {
   return (
     <div className="mt-2 overflow-x-auto">
       <table className="w-full text-left text-sm">
         <thead className="border-b border-niat-line text-niat-muted">
-          <tr><th className="py-2 pr-3">Row</th>{showIssue && <th className="pr-3">Issue</th>}<th className="pr-3">Name</th><th className="pr-3">Phone</th><th className="pr-3">School/College</th><th className="pr-3">Class</th><th className="pr-3">Area</th><th>Source</th></tr>
+          <tr><th className="py-2 pr-3">Row</th>{showIssue && <th className="pr-3">Issue</th>}<th className="pr-3">Name</th><th className="pr-3">Phone</th><th className="pr-3">School/College</th><th className="pr-3">Class</th><th className="pr-3">Area</th>{college ? <th>Classroom</th> : <th>Source</th>}</tr>
         </thead>
         <tbody>
           {rows.map((r) => (
@@ -263,7 +273,7 @@ function PreviewTable({ rows, showIssue }: {
               <td className="pr-3">{r.schoolCollege}</td>
               <td className="pr-3">{r.className}</td>
               <td className="pr-3">{r.location}</td>
-              <td>{r.source}</td>
+              <td>{college ? r.classroom : r.source}</td>
             </tr>
           ))}
         </tbody>
@@ -284,6 +294,7 @@ function SummaryCard({ summary }: { summary: ImportSummary }) {
       </dl>
       <p className="mt-3 text-sm text-niat-muted">
         {summary.newPeople} new people, {summary.returningPeople} returning from earlier events (their details were updated from this file).
+        {summary.classroomsCreated ? ` ${summary.classroomsCreated} new classroom${summary.classroomsCreated > 1 ? 's were' : ' was'} added to the event.` : ''}
       </p>
       {summary.rejected.length > 0 && (
         <div className="mt-4">

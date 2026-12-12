@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import ConfirmButton from '../../components/ConfirmButton';
 import { api, type EventInfo, type LocationInfo, type Room } from '../../lib/api';
-import { PageHeader, statusBadge, useAdmin } from './AdminLayout';
+import { PageHeader, statusBadge, useAdmin, useEventHref } from './AdminLayout';
 import { EventLink } from './EventLink';
 import { RoomDialog } from './rooms/RoomDialog';
 import type { OverviewRoom } from './rooms/types';
@@ -21,6 +21,7 @@ interface FormState {
   poolFillThreshold: string;
   locationId: string;
   slug: string;
+  checkinEnabled: boolean;
 }
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
@@ -48,6 +49,7 @@ const toForm = (e: EventInfo | null): FormState => ({
   poolFillThreshold: String(Math.round((e?.poolFillThreshold ?? 0.6) * 100)),
   locationId: e?.locationId ? String(e.locationId) : '',
   slug: e?.slug ?? '',
+  checkinEnabled: e?.checkinEnabled ?? true,
 });
 
 const toPayload = (f: FormState) => ({
@@ -63,49 +65,38 @@ const toPayload = (f: FormState) => ({
   locationId: f.locationId ? Number(f.locationId) : null,
   // Empty means "use the date"; the server adds -2, -3 … if that link is already taken.
   slug: f.slug.trim().toLowerCase().replace(/^-+|-+$/g, '') || dateSlug(f.date),
+  checkinEnabled: f.checkinEnabled,
 });
 
-export default function EventSetup() {
-  const { event, reload, selectEvent } = useAdmin();
-  const location = useLocation();
-  const [creating, setCreating] = useState(!event || Boolean((location.state as { create?: boolean } | null)?.create));
-  // After creating an event, wait until the admin context has switched to it, so the previous
-  // event's details and rooms are never shown under the new event.
-  const [createdId, setCreatedId] = useState<number | null>(null);
-  const switching = createdId !== null && event?.id !== createdId;
-  const current = creating || switching ? null : event;
-  useEffect(() => { if (createdId !== null && event?.id === createdId) setCreatedId(null); }, [createdId, event?.id]);
+/**
+ * /admin/events/new (create) or an event's Setup page. Creating an event opens it: the new event's own
+ * pages (/admin/events/<id>/setup), so its rooms and import come next.
+ */
+export default function EventSetup({ create = false }: { create?: boolean }) {
+  const { event, reload } = useAdmin();
+  const navigate = useNavigate();
+  const current = create ? null : event;
 
   return (
     <div>
       <PageHeader
-        title={creating ? 'Create New Event' : 'Event Setup'}
-        subtitle={creating ? 'Each event has its own fresh attendance and seating. Participants can be reused.' : undefined}
-        actions={!creating && <button className="btn-secondary" onClick={() => setCreating(true)}>+ New Event</button>}
+        title={create ? 'Create New Event' : 'Event Setup'}
+        subtitle={create ? 'Each event has its own fresh attendance and seating. Participants can be reused.' : undefined}
       />
-      {switching ? (
-        <div className="card text-niat-muted" role="status">Opening the new event…</div>
-      ) : (
-        <>
-          {current && <Lifecycle event={current} />}
-          {current && <EventLink event={current} />}
-          <EventForm
-            key={current?.id ?? 'new'}
-            event={current}
-            onSaved={async (saved) => {
-              if (creating) {
-                // selectEvent triggers a reload of the new event; no extra reload of the old one.
-                setCreatedId(saved.id);
-                setCreating(false);
-                selectEvent(saved.id);
-                return;
-              }
-              await reload();
-            }}
-            onCancel={event && creating ? () => setCreating(false) : undefined}
-          />
-        </>
-      )}
+      {current && <Lifecycle event={current} />}
+      {current && <EventLink event={current} />}
+      <EventForm
+        key={current ? `form-${current.id}` : 'new'}
+        event={current}
+        onSaved={async (saved) => {
+          if (create) {
+            navigate(`/admin/events/${saved.id}/setup`);
+            return;
+          }
+          await reload();
+        }}
+        onCancel={create ? () => navigate('/admin') : undefined}
+      />
       {current && <Rooms key={current.id} event={current} />}
       {current && <StatusActions event={current} onChanged={reload} />}
     </div>
@@ -113,7 +104,13 @@ export default function EventSetup() {
 }
 
 function Lifecycle({ event }: { event: EventInfo }) {
-  const steps = [
+  const steps = !event.checkinEnabled ? [
+    { label: 'Create event', done: true },
+    { label: 'Import the college’s list', done: event.status !== 'draft' },
+    { label: 'Activate', done: event.status !== 'draft' },
+    { label: 'Project submissions', done: event.status === 'completed' },
+    { label: 'Complete', done: event.status === 'completed' },
+  ] : [
     { label: 'Create event', done: true },
     { label: 'Rooms & teams', done: event.status !== 'draft' },
     { label: 'Import participants', done: event.status !== 'draft' },
@@ -152,10 +149,11 @@ function EventForm({ event, onSaved, onCancel }: { event: EventInfo | null; onSa
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const chosenLocation = locations.find((l) => String(l.id) === form.locationId);
 
-  const update = (key: keyof FormState, value: string) => {
+  const update = (key: keyof FormState, value: string | boolean) => {
     const next = { ...form, [key]: value };
     if (key === 'teamSize') {
       const n = Math.min(8, Math.max(2, Number(value) || 0));
+      // A college event never shows seat labels; they just name each member's place in the team.
       next.seatLabels = LETTERS.slice(0, n).join(', ');
     }
     setForm(next);
@@ -179,12 +177,31 @@ function EventForm({ event, onSaved, onCancel }: { event: EventInfo | null; onSa
   };
 
   const input = (key: keyof FormState, props: React.InputHTMLAttributes<HTMLInputElement> = {}) => (
-    <input className="input" value={form[key]} onChange={(e) => update(key, e.target.value)} disabled={locked} {...props} />
+    <input className="input" value={String(form[key])} onChange={(e) => update(key, e.target.value)} disabled={locked} {...props} />
   );
 
   return (
     <form onSubmit={save} className="card mb-6">
-      <h2 className="text-lg font-semibold">Event details</h2>
+      <h2 className="text-lg font-semibold">Kind of event</h2>
+      {seatingLocked && <p className="mt-1 text-sm text-amber-700">The kind of event is fixed once the event is activated.</p>}
+      <div className="mt-3 grid gap-3 sm:grid-cols-2" role="radiogroup" aria-label="Kind of event">
+        {([
+          [true, 'Check-in event', 'Students come from different places. They check in at the venue with their phone number and get a seat and a team.'],
+          [false, 'College event (no check-in)', 'All students come from one college and sit in their own classrooms. Import the college’s list with each student’s classroom; at submission time a team lead adds their teammates.'],
+        ] as const).map(([value, title, text]) => (
+          <label key={title} className={`flex cursor-pointer gap-3 rounded-xl p-4 ring-1 transition-colors ${form.checkinEnabled === value
+            ? 'bg-niat-pink/40 ring-2 ring-niat-maroon' : 'bg-white ring-niat-line'} ${locked || seatingLocked ? 'cursor-not-allowed opacity-70' : ''}`}>
+            <input type="radio" name="checkinEnabled" className="mt-1 h-4 w-4 accent-niat-maroon" checked={form.checkinEnabled === value}
+              disabled={locked || seatingLocked} onChange={() => update('checkinEnabled', value)} />
+            <span>
+              <span className="block font-semibold text-niat-text">{title}</span>
+              <span className="mt-0.5 block text-sm text-niat-muted">{text}</span>
+            </span>
+          </label>
+        ))}
+      </div>
+
+      <h2 className="mt-8 text-lg font-semibold">Event details</h2>
       <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <label className="sm:col-span-2"><span className="label">Event name</span>{input('name', { required: true, placeholder: 'Sunday Student Event' })}</label>
         <label><span className="label">Date</span>{input('date', { type: 'date', required: true })}</label>
@@ -219,16 +236,21 @@ function EventForm({ event, onSaved, onCancel }: { event: EventInfo | null; onSa
         </label>
       </div>
 
-      <h2 className="mt-8 text-lg font-semibold">Teams & seating</h2>
+      <h2 className="mt-8 text-lg font-semibold">{form.checkinEnabled ? 'Teams & seating' : 'Teams'}</h2>
       {seatingLocked && <p className="mt-1 text-sm text-amber-700">Team size and seat labels are locked once the event is activated.</p>}
       <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <label><span className="label">Team size (seats per table)</span>{input('teamSize', { type: 'number', min: 2, max: 8, disabled: locked || seatingLocked })}</label>
-        <label><span className="label">Seat labels</span>{input('seatLabels', { disabled: locked || seatingLocked, placeholder: 'A, B, C' })}</label>
+        <label>
+          <span className="label">{form.checkinEnabled ? 'Team size (seats per table)' : 'Team size (most students per team)'}</span>
+          {input('teamSize', { type: 'number', min: 2, max: 8, disabled: locked || seatingLocked })}
+          {!form.checkinEnabled && <span className="mt-1 block text-xs text-niat-muted">The lead plus up to {Math.max(1, Number(form.teamSize) - 1)} teammates.</span>}
+        </label>
+        {form.checkinEnabled && <label><span className="label">Seat labels</span>{input('seatLabels', { disabled: locked || seatingLocked, placeholder: 'A, B, C' })}</label>}
         <label><span className="label">Team name prefix</span>{input('teamNamePrefix', { disabled: locked || seatingLocked })}
           <span className="mt-1 block text-xs text-niat-muted">Shown as “{form.teamNamePrefix || 'Team'} 1, {form.teamNamePrefix || 'Team'} 2 …”</span>
         </label>
       </div>
 
+      {form.checkinEnabled && <>
       <h2 className="mt-8 text-lg font-semibold">Smart allocation</h2>
       <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <label><span className="label">Active team pool size</span>{input('activePoolSize', { type: 'number', min: 1 })}
@@ -238,6 +260,7 @@ function EventForm({ event, onSaved, onCancel }: { event: EventInfo | null; onSa
           <span className="mt-1 block text-xs text-niat-muted">When open tables reach this fill level, the next {form.activePoolSize || 'N'} tables open.</span>
         </label>
       </div>
+      </>}
 
       {!locked && (
         <div className="mt-6 flex items-center gap-3">
@@ -251,6 +274,7 @@ function EventForm({ event, onSaved, onCancel }: { event: EventInfo | null; onSa
 }
 
 function Rooms({ event }: { event: EventInfo }) {
+  const href = useEventHref();
   const [rooms, setRooms] = useState<Room[]>([]);
   const [dialog, setDialog] = useState<{ room?: Room } | null>(null);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
@@ -279,6 +303,43 @@ function Rooms({ event }: { event: EventInfo }) {
   const totalCapacity = rooms.filter((r) => r.isActive !== false).reduce((s, r) => s + r.capacity, 0);
   const totalTeams = rooms.reduce((s, r) => s + (r.teamCount || r.plannedTeams), 0);
   const gap = event.expectedStudents - totalCapacity;
+
+  if (!event.checkinEnabled) {
+    // College event: the classrooms come from the imported list, and teams appear as they submit.
+    const students = rooms.reduce((s, r) => s + r.used, 0);
+    const teams = rooms.reduce((s, r) => s + r.teamCount, 0);
+    return (
+      <div className="card mb-6">
+        <h2 className="text-lg font-semibold">Classrooms</h2>
+        <p className="mt-1 text-sm text-niat-muted">
+          Classrooms are created from the <b>Classroom</b> column when you <Link className="font-semibold text-niat-maroon underline" to={href('import')}>import the college’s list</Link>.
+          Each student can only team up with classmates from their own classroom.
+        </p>
+        <div className="mt-4 overflow-x-auto">
+          <table className="w-full min-w-[420px] text-left text-sm">
+            <thead className="border-b border-niat-line text-niat-muted">
+              <tr><th className="py-2">Classroom</th><th>Students on the list</th><th>Teams submitted</th></tr>
+            </thead>
+            <tbody>
+              {rooms.map((r) => (
+                <tr key={r.id} className="border-b border-niat-line/60">
+                  <td className="py-2.5 font-medium">{r.name}</td>
+                  <td className="tabular-nums">{r.used}</td>
+                  <td className="tabular-nums">{r.teamCount}</td>
+                </tr>
+              ))}
+              {rooms.length === 0 && <tr><td colSpan={3} className="py-4 text-center text-niat-muted">No classrooms yet. Import the college’s list to create them.</td></tr>}
+            </tbody>
+            {rooms.length > 0 && (
+              <tfoot className="font-semibold">
+                <tr><td className="py-2.5">Total</td><td className="tabular-nums">{students}</td><td className="tabular-nums">{teams}</td></tr>
+              </tfoot>
+            )}
+          </table>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="card mb-6">
@@ -338,7 +399,7 @@ function Rooms({ event }: { event: EventInfo }) {
           You've planned <strong>{totalCapacity} seats</strong> for <strong>{event.expectedStudents} expected students</strong> ({gap} short).
           That's fine to start with: raise a room's capacity or add a room at any time, even during the event.
           Anyone who arrives while every seat is taken is checked in and put on a <strong>waiting list</strong>, and is seated as soon as you add capacity
-          {' '}(<Link className="font-semibold text-niat-maroon underline" to="/admin/teams">Rooms &amp; Teams → Auto-Allocate</Link>).
+          {' '}(<Link className="font-semibold text-niat-maroon underline" to={href('teams')}>Rooms &amp; Teams → Auto-Allocate</Link>).
         </p>
       )}
 
@@ -362,6 +423,7 @@ function Rooms({ event }: { event: EventInfo }) {
 }
 
 function StatusActions({ event, onChanged }: { event: EventInfo; onChanged: () => Promise<void> }) {
+  const href = useEventHref();
   const [error, setError] = useState<string | null>(null);
   const run = async (path: string) => {
     setError(null);
@@ -376,11 +438,25 @@ function StatusActions({ event, onChanged }: { event: EventInfo; onChanged: () =
   return (
     <div className="card">
       <h2 className="text-lg font-semibold">Event status</h2>
-      {event.status === 'draft' && (
+      {event.status === 'draft' && !event.checkinEnabled && (
+        <>
+          <p className="mt-1 text-sm text-niat-muted">
+            Activating opens the project page. There’s no check-in: students are on the college’s list with their classroom.
+            When you open submissions for a classroom (Projects page), each team’s lead enters their number, adds their teammates and submits.
+            Make sure the list is <Link className="text-niat-maroon underline" to={href('import')}>imported</Link> first (more students can be added later).
+          </p>
+          <div className="mt-4">
+            <ConfirmButton className="btn-success" confirmText="Activate this event and open the project page?" onConfirm={() => run('activate')}>
+              Activate Event
+            </ConfirmButton>
+          </div>
+        </>
+      )}
+      {event.status === 'draft' && event.checkinEnabled && (
         <>
           <p className="mt-1 text-sm text-niat-muted">
             Activating creates all tables and seats from the rooms above and opens the student check-in link.
-            Team size and seat labels are fixed after that, but rooms and their capacity can still be added, raised or reduced at any time. Make sure participants are <Link className="text-niat-maroon underline" to="/admin/import">imported</Link> (more can be added later).
+            Team size and seat labels are fixed after that, but rooms and their capacity can still be added, raised or reduced at any time. Make sure participants are <Link className="text-niat-maroon underline" to={href('import')}>imported</Link> (more can be added later).
           </p>
           <div className="mt-4">
             <ConfirmButton className="btn-success" confirmText="Activate this event and open check-in?" onConfirm={() => run('activate')}>
@@ -391,7 +467,11 @@ function StatusActions({ event, onChanged }: { event: EventInfo; onChanged: () =
       )}
       {event.status === 'active' && (
         <>
-          <p className="mt-1 text-sm text-niat-muted">Check-in is open. Completing the event stops all new seat assignments. Data stays available for export.</p>
+          <p className="mt-1 text-sm text-niat-muted">
+            {event.checkinEnabled
+              ? 'Check-in is open. Completing the event stops all new seat assignments. Data stays available for export.'
+              : 'The project page is live. Completing the event closes it. Data stays available for export.'}
+          </p>
           <div className="mt-4">
             <ConfirmButton className="btn-danger" confirmText="Complete the event? No more seats can be assigned." onConfirm={() => run('complete')}>
               Mark Event Completed

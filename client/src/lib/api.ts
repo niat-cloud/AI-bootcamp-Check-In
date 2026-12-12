@@ -165,6 +165,8 @@ export interface EventInfo {
   teamNamePrefix: string;
   activePoolSize: number;
   poolFillThreshold: number;
+  /** false: a college event. No check-in; students come from the college's list with their classroom. */
+  checkinEnabled: boolean;
   participantCount?: number;
   checkedInCount?: number;
   locationId: number | null;

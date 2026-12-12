@@ -1,9 +1,11 @@
+import { useEventHref } from '../AdminLayout';
 import { useState } from 'react';
 import { ago, clock, plural, type DashboardData } from './data';
 import { Card, Empty, PageLink, Segmented } from './ui';
 
 /** The latest (or first) people given a seat. */
 export function LiveFeed({ data, now, className = '' }: { data: DashboardData; now: number; className?: string }) {
+  const href = useEventHref();
   const [view, setView] = useState<'latest' | 'first'>('latest');
   const [room, setRoom] = useState('all');
   const list = (view === 'latest' ? data.recentActivity : data.firstCheckIns)
@@ -53,7 +55,7 @@ export function LiveFeed({ data, now, className = '' }: { data: DashboardData; n
         </ol>
       )}
       <div className="mt-3 border-t border-niat-line pt-3">
-        <PageLink to="/admin/participants?filter=checked_in">Everyone checked in</PageLink>
+        <PageLink to={href('participants?filter=checked_in')}>Everyone checked in</PageLink>
       </div>
     </Card>
   );

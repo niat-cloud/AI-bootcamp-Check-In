@@ -1,3 +1,4 @@
+import { useEventHref } from '../AdminLayout';
 import { Link } from 'react-router-dom';
 import { duration, minutesSince, plural, type DashboardData } from './data';
 
@@ -14,18 +15,18 @@ interface AttentionItem {
 const QUIET_MINUTES = 20;
 
 /** Things an organizer should act on now, worked out from the live numbers. Most urgent first. */
-function attentionItems(d: DashboardData, now: number, showCallList: () => void): AttentionItem[] {
+function attentionItems(d: DashboardData, now: number, showCallList: () => void, href: (page: string) => string): AttentionItem[] {
   const s = d.stats;
   const live = d.event.status === 'active';
   const items: AttentionItem[] = [];
-  const rooms = { label: 'Rooms & Teams', to: '/admin/teams' };
+  const rooms = { label: 'Rooms & Teams', to: href('teams') };
 
   if (s.capacity === 0 && d.event.status !== 'completed') {
     items.push({
       level: 'critical',
       title: 'No seats are set up',
       detail: 'Add a room (or open a closed one) so check-in can give people seats.',
-      action: { label: 'Event Setup', to: '/admin/setup' },
+      action: { label: 'Event Setup', to: href('setup') },
     });
   }
   if (s.waiting > 0) {
@@ -57,7 +58,7 @@ function attentionItems(d: DashboardData, now: number, showCallList: () => void)
       level: 'info',
       title: 'Check-in isn’t open yet',
       detail: 'Activate the event in Event Setup when the doors open.',
-      action: { label: 'Event Setup', to: '/admin/setup' },
+      action: { label: 'Event Setup', to: href('setup') },
     });
   }
   if (live && s.notArrived > 0 && s.lastArrivalAt && minutesSince(s.lastArrivalAt, now) >= QUIET_MINUTES) {
@@ -79,13 +80,14 @@ const STYLE: Record<Level, { box: string; icon: string; symbol: string; name: st
 
 /** How many things need an organizer now, and whether any is urgent (for the header chip). */
 export function attentionSummary(data: DashboardData, now: number) {
-  const items = attentionItems(data, now, () => {});
+  const items = attentionItems(data, now, () => {}, () => ''); // only counted: links unused
   return { count: items.length, urgent: items.some((i) => i.level === 'critical') };
 }
 
 /** The list of things to act on. Renders nothing when all is well: the header's "All clear" says so. */
 export function Attention({ data, now, showCallList }: { data: DashboardData; now: number; showCallList: () => void }) {
-  const items = attentionItems(data, now, showCallList);
+  const href = useEventHref();
+  const items = attentionItems(data, now, showCallList, href);
   if (items.length === 0) return null;
 
   return (
