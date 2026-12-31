@@ -28,6 +28,8 @@ interface ParticipantRow {
   lunch: Lunch | null;
   /** The date they registered for, when the event's automatic list added them. */
   bookedSlot: string | null;
+  /** Checked in at an earlier event too. */
+  cameBefore: boolean;
 }
 
 /** Only people who haven't arrived can be removed; anyone checked in or waiting keeps their place. */
@@ -39,6 +41,7 @@ const FILTERS = [
   { key: 'pending', label: 'Not arrived' },
   { key: 'waiting', label: 'Waiting for a seat' },
   { key: 'walk_in', label: 'Walk-ins' },
+  { key: 'returning', label: 'Came before' },
   { key: 'veg', label: '🥗 Veg' },
   { key: 'non_veg', label: '🍗 Non-veg' },
 ];
@@ -268,7 +271,10 @@ export default function Participants() {
                   <span className="flex items-center gap-2.5">
                     <Avatar name={r.name} size="sm" />
                     <span className="max-w-[10rem] truncate font-semibold text-niat-text" title={r.name}>{r.name}</span>
-                    {r.registrationType === 'walk_in' && (
+                    {r.cameBefore && (
+                      <span className="rounded-full bg-emerald-50 px-1.5 py-px text-[11px] font-semibold text-emerald-800" title="Attended an earlier event">Came before</span>
+                    )}
+                    {r.registrationType === 'walk_in' && !r.cameBefore && (
                       <span className="rounded-full bg-amber-100 px-1.5 py-px text-[11px] font-semibold text-amber-800">Walk-in</span>
                     )}
                     {r.bookedSlot && r.bookedSlot !== event.date && (

@@ -307,8 +307,8 @@ describe.skipIf(!url)('rooms, teams and seat allocation (database)', () => {
     expect(JSON.stringify(sneha.body)).not.toMatch(/cba|source/i);
     const dash = (await asPriya('GET', `/events/${first.id}/dashboard`)).body;
     expect(dash.sources).toEqual([
-      { key: 'CBA', source: 'CBA', kind: 'source', registered: 2, arrived: 1 },
-      { key: '__walk_in', source: 'Walk-in', kind: 'walk_in', registered: 1, arrived: 1 },
+      { key: 'CBA', source: 'CBA', kind: 'source', registered: 2, arrived: 1, codes: [] },
+      { key: '__walk_in', source: 'Walk-in', kind: 'walk_in', registered: 1, arrived: 1, codes: [] },
     ]);
     expect(dash.areas).toEqual({
       rows: [{ label: 'Jayanagar', registered: 2, arrived: 1 }, { label: 'Malleshwaram', registered: 1, arrived: 1 }],
@@ -327,8 +327,8 @@ describe.skipIf(!url)('rooms, teams and seat allocation (database)', () => {
     // Copying the list to another event keeps each person's source.
     expect((await asPriya('POST', `/events/${second.id}/copy-from/${first.id}`)).body.imported).toBe(3);
     expect((await asPriya('GET', `/events/${second.id}/dashboard`)).body.sources).toEqual([
-      { key: 'CBA', source: 'CBA', kind: 'source', registered: 2, arrived: 0 },
-      { key: '__none', source: 'Not specified', kind: 'none', registered: 1, arrived: 0 },
+      { key: 'CBA', source: 'CBA', kind: 'source', registered: 2, arrived: 0, codes: [] },
+      { key: '__none', source: 'Not specified', kind: 'none', registered: 1, arrived: 0, codes: [] },
     ]);
 
     // Disabling an account signs it out immediately.

@@ -53,6 +53,7 @@ export interface RoomsOverview {
     expected: number;
     registered: number;
     walkIns: number;
+    cameAgain: number;
     participants: number;
     arrivals: number;
     assigned: number;

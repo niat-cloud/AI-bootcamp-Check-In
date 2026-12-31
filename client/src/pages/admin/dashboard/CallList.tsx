@@ -62,7 +62,7 @@ export function CallList({ eventId, sources, source, onSourceChange, version, ot
   };
 
   // Walk-ins always count as arrived, so they never have anyone to call.
-  const options = sources.filter((s) => s.kind !== 'walk_in' && s.registered > s.arrived);
+  const options = sources.filter((s) => s.kind !== 'walk_in' && s.kind !== 'came_again' && s.registered > s.arrived);
 
   return (
     <Card title="Not arrived yet"

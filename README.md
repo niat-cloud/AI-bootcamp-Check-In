@@ -60,6 +60,18 @@ Every sign-up from the registration page lives in one table, `registrations`, wh
 - **When an event is completed,** people who were only invited leave its list, and those who attended leave the lists of the city's other open events.
 - The automatic list can be switched off per event on the Import page. Events created before this feature have it off. College events never use it.
 
+### The Registrations page
+
+**Admin → Registrations** has three views that share one row of filters (state or city, date, source, invite code). The filters are part of the address, so a filtered page can be shared. Location admins see only their own cities.
+
+- **Dashboard:** from registered to attended, what the next dates may bring, registrations per day, sources and invite codes, who was in the room at each event, cities and colleges. **Registered people** and **Attendees** are the lists behind it, each with a CSV export.
+- **Show-up** counts only people whose date had a check-in event. For anyone else nobody recorded whether they came, so they are neither "came" nor "missed".
+- **An invite code is a person who calls students.** The super admin adds their name on the dashboard, and it then appears everywhere the code does. A student counts for the code of their latest registration.
+- **Vs average** is how many more or fewer of someone's students came than each event's average would give, so callers in different cities can be compared. Bold marks a difference of more than two standard deviations.
+- **Coming up** takes the bookings so far and applies the turnout of the city's last six events (at least three): together, at their worst and at their best. It doesn't guess how many more will book.
+- **Someone who attended before and comes back** is shown as *Came again*, never as a walk-in, and stays credited to whoever brought them. If they register for the new date they are on its list like anyone else. The dashboard also looks up each walk-in's number, so a person the desk added by hand counts as registered if they had registered.
+- **Dates in the sheet** come both month first and day first ("1/12/2026" can be 1 December). The slot settles which one it is: people register at most three weeks ahead (`parseTimestamp` in `server/src/lib/registrationRow.ts`).
+
 To check or load an exported sheet by hand: `npm run registrations:load -- "path/to/file.tsv"` prints a report and saves nothing; add `--write` to save.
 
 ## College events (no check-in)

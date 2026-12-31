@@ -21,6 +21,8 @@ describe.skipIf(!url)('total registrations (database)', () => {
   let token: string;
   let hydId: number;
   let blrId: number;
+  let gunturId: number;
+  let gunturAdmin: string;
 
   const row = (name: string, phone: string, city: string, slot: string, o: { at?: string; source?: string; college?: string } = {}) =>
     [o.at ?? '12/20/2026 10:00:00', name, phone, o.college ?? 'PES College', city, 'Studying Intermediate 2nd year / 12th standard', 'MPC / PCM (Maths Background)', slot, o.source ?? 'cba-tasha'];
@@ -65,6 +67,10 @@ describe.skipIf(!url)('total registrations (database)', () => {
     token = (await call(null, 'POST', '/admin/auth/login', { email: 'super@test.local', password: 'Registrations2026' })).body.token;
     hydId = (await db(`SELECT id FROM locations WHERE slug = 'hyderabad'`))[0].id;
     blrId = (await call(token, 'POST', '/platform/locations', { name: 'Bangalore', city: 'Bengaluru', state: 'Karnataka' })).body.id;
+    gunturId = (await call(token, 'POST', '/platform/locations', { name: 'Guntur', city: 'Guntur', state: 'Andhra Pradesh' })).body.id;
+    const [{ id: adminId }] = await db(`INSERT INTO admin_users (email, name, password_hash, role, status) VALUES ('guntur@test.local', 'Guntur', $1, 'location_admin', 'approved') RETURNING id`, [await hashPassword('Registrations2026')]);
+    await db('INSERT INTO admin_locations (admin_id, location_id) VALUES ($1, $2)', [adminId, gunturId]);
+    gunturAdmin = (await call(null, 'POST', '/admin/auth/login', { email: 'guntur@test.local', password: 'Registrations2026' })).body.token;
   }, 60_000);
 
   afterAll(async () => {
@@ -274,5 +280,162 @@ describe.skipIf(!url)('total registrations (database)', () => {
     const [n] = await db(`SELECT COUNT(*)::int AS listed, COUNT(DISTINCT seat_id)::int AS seats FROM event_participants ep
       JOIN participants p ON p.id = ep.participant_id WHERE ep.event_id = $1 AND p.phone LIKE '91000000%'`, [event.id]);
     expect(n).toEqual({ listed: 24, seats: 16 });
+  });
+
+  describe('the dashboard, invite codes and returning students', () => {
+    const CODED = [...HEADERS, 'Invite Code'];
+    const feb7 = 'Sunday, 7th February, 2027';
+    const feb14 = 'Sunday, 14th February, 2027';
+    const coded = (name: string, phone: string, city: string, slot: string, code: string, o: Parameters<typeof row>[4] = {}) => [...row(name, phone, city, slot, o), code];
+    const send = (rows: unknown[][], extra: object = {}) => call(KEY, 'POST', '/registrations/sync', { headers: CODED, rows, ...extra });
+    const get = async (path: string, tok = token) => (await call(tok, 'GET', `/platform/registrations${path}`)).body;
+    /** Straight from the service: the endpoint shares one result for 3 seconds. */
+    const dashboard = async (e: { id: number }) => (await import('../src/services/dashboard.js')).getDashboard((await db('SELECT id, event_date AS date, status, 20 AS "expectedStudents" FROM events WHERE id = $1', [e.id]))[0]);
+    let first: { id: number; slug: string };
+    let second: { id: number; slug: string };
+
+    beforeAll(async () => {
+      first = await createEvent('Guntur Feb 7', '2027-02-07', gunturId);
+      await open(first.id);
+      await send([
+        coded('Gita', '9200000001', 'Guntur', feb7, 'abc123', { college: 'Narayana Jr College' }),
+        coded('Hari', '9200000002', 'Guntur', feb7, 'ABC123 thanks', { college: 'narayan junior college' }),
+        coded('Indu', '9200000003', 'Guntur', feb7, 'XYZ789', { college: 'Sri Chaitanya' }),
+        coded('Jaya', '9200000004', 'Guntur', feb14, '', { source: 'dm', college: 'Narayana' }),
+      ]);
+      for (const [name, phone] of [['Gita', '9200000001'], ['Indu', '9200000003'], ['Kiran', '9200000005']]) {
+        expect((await checkIn('guntur', first.slug, name, phone)).status).toBe(200);
+      }
+      await call(token, 'POST', `/events/${first.id}/complete`);
+      second = await createEvent('Guntur Feb 14', '2027-02-14', gunturId);
+      await open(second.id);
+    });
+
+    it('counts registered and attended by city, source, invite code and college', async () => {
+      const d = await get('/insights?city=guntur');
+      expect(d.totals).toMatchObject({ registered: 4, attended: 2, unregistered: 1, again: 0 });
+      expect(d.cities).toEqual([expect.objectContaining({ city: 'guntur', state: 'Andhra Pradesh', registered: 4, attended: 2 })]);
+      const cba = d.sources.find((x: any) => x.source === 'cba-tasha');
+      expect(cba).toMatchObject({ registered: 3, attended: 2 });
+      expect(cba.codes.map((c: any) => [c.code, c.registered, c.attended])).toEqual([['ABC123', 2, 1], ['XYZ789', 1, 1]]);
+      expect(d.colleges.rows.map((c: any) => [c.registered, c.attended])).toEqual([[3, 1], [1, 1]]);
+      expect(d.events.find((e: any) => e.id === first.id)).toMatchObject({ booked: 3, bookedCame: 2, otherCame: 0, walkIns: 1, cameAgain: 0, attended: 3 });
+      // Every total is the same through the state, and the filters narrow the lists the same way.
+      expect((await get('/insights?state=Andhra%20Pradesh')).totals.registered).toBe(4);
+      expect((await get('/insights?city=guntur&code=ABC123')).totals).toMatchObject({ registered: 2, attended: 1 });
+      expect((await get('/people?city=guntur&code=abc123')).total).toBe(2);
+      expect((await get('/people?city=guntur&source=dm')).rows.map((r: any) => r.name)).toEqual(['Jaya']);
+      expect((await get('/insights?city=guntur&slot=2027-02-07')).totals).toMatchObject({ registered: 3, attended: 2, attendedOther: 0 });
+    });
+
+    it('puts a name to an invite code, for the super admin only', async () => {
+      expect((await call(token, 'POST', '/platform/registrations/invite-codes', { code: 'ABC123', name: 'Caller One' })).status).toBe(200);
+      expect((await call(token, 'POST', '/platform/registrations/invite-codes', { code: 'NOPE', name: 'X' })).status).toBe(404);
+      expect((await call(gunturAdmin, 'POST', '/platform/registrations/invite-codes', { code: 'ABC123', name: 'X' })).status).toBe(403);
+      expect((await get('/attendees?code=ABC123')).rows).toMatchObject([{ name: 'Gita', codeName: 'Caller One', source: 'cba-tasha', city: 'Guntur', visit: 1, walkIn: false }]);
+      expect((await call(token, 'GET', '/platform/registrations/export?code=ABC123')).text).toContain('Caller One');
+      // A later sync keeps the name.
+      await send([coded('Lata', '9200000006', 'Guntur', feb14, 'ABC123')]);
+      expect((await get('')).sources.find((x: any) => x.source === 'cba-tasha').codes).toContainEqual({ code: 'ABC123', name: 'Caller One' });
+      const { sources } = await dashboard(first);
+      expect(sources.find((x: any) => x.source === 'cba-tasha').codes).toContainEqual({ code: 'ABC123', name: 'Caller One', registered: 2, arrived: 1 });
+    });
+
+    it('understands an imported list that has the invite code as its source', async () => {
+      await db(`UPDATE event_participants SET source = 'XYZ789' WHERE event_id = $1 AND participant_id = (SELECT id FROM participants WHERE phone = '9200000003')`, [first.id]);
+      const { sources } = await dashboard(first);
+      expect(sources.map((x: any) => [x.key, x.registered])).toEqual([['cba-tasha', 3], ['__walk_in', 1]]);
+      expect((await call(token, 'GET', `/events/${first.id}/participants?source=cba-tasha`)).body.total).toBe(3);
+    });
+
+    it('counts someone who came before as returning, never as a walk-in', async () => {
+      // Gita attended on 7 February, so the next list leaves her out. She turns up anyway; so does someone new.
+      expect(await names(second.id)).toEqual(['Hari', 'Jaya', 'Lata']);
+      const lookup = async (phone: string) => (await call(null, 'POST', `/public/events/guntur/${second.slug}/lookup`, { phone })).body.state;
+      expect(await lookup('9200000001')).toBe('returning');
+      expect(await lookup('9000000004')).toBe('registered'); // registered for another city, never came: not "welcome back"
+      expect((await checkIn('guntur', second.slug, 'Gita', '9200000001')).status).toBe(200);
+      expect((await checkIn('guntur', second.slug, 'Naveen', '9200000007')).status).toBe(200);
+      // The next sync doesn't turn her old registration into a booking for today.
+      await send([], { reconcile: true });
+      const dash = await dashboard(second);
+      expect(dash.stats).toMatchObject({ walkIns: 1, cameAgain: 1, returning: 1, slotRegistered: 2, slotArrived: 0, arrived: 2 });
+      expect(dash.sources.filter((x: any) => x.arrived).map((x: any) => x.source).sort()).toEqual(['Came again', 'Walk-in']);
+      expect((await call(token, 'GET', `/events/${second.id}/participants?filter=walk_in`)).body.rows.map((r: any) => r.name)).toEqual(['Naveen']);
+      expect((await call(token, 'GET', `/events/${second.id}/participants?filter=returning`)).body.rows.map((r: any) => r.name)).toEqual(['Gita']);
+      const d = await get('/insights?city=guntur');
+      expect(d.totals.again).toBe(1);
+      expect(d.events.find((e: any) => e.id === second.id)).toMatchObject({ booked: 2, bookedCame: 0, cameAgain: 1, walkIns: 1, attended: 2 });
+      // Credited to the caller who first brought her, on her second visit.
+      expect((await get(`/attendees?status=returning&city=guntur`)).rows).toMatchObject([{ name: 'Gita', visit: 2, walkIn: false, code: 'ABC123', codeName: 'Caller One' }]);
+    });
+
+    it('lists someone who attended and registered again for the new date', async () => {
+      await db(`UPDATE event_participants SET check_in_time = '2026-12-01T10:00:00+05:30' WHERE event_id = $1`, [first.id]);
+      await send([coded('Indu', '9200000003', 'Guntur', feb14, 'XYZ789', { at: '12/25/2026 10:00:00' })]);
+      expect(await names(second.id, 'indu')).toEqual(['Indu']);
+      expect((await checkIn('guntur', second.slug, 'Indu', '9200000003')).status).toBe(200);
+      const { stats } = await dashboard(second);
+      expect(stats).toMatchObject({ slotRegistered: 3, slotArrived: 1, returning: 2, cameAgain: 1, walkIns: 1 });
+    });
+
+    it('shows a location admin only their own city, in every view', async () => {
+      const all = await get('/insights', gunturAdmin);
+      expect(all.cities.map((c: any) => c.city)).toEqual(['guntur']);
+      expect(all.events.every((e: any) => e.location === 'Guntur')).toBe(true);
+      expect((await get('/insights?city=hyderabad', gunturAdmin))).toMatchObject({ totals: { registered: 0, unregistered: 0 }, events: [], sources: [] });
+      expect((await get('/attendees?city=hyderabad', gunturAdmin)).total).toBe(0);
+      expect((await get('/people?city=hyderabad', gunturAdmin)).total).toBe(0);
+      expect((await get('/attendees', gunturAdmin)).rows.every((r: any) => r.city === 'Guntur')).toBe(true);
+    });
+
+    it('repairs a date saved with its day and month swapped, once', async () => {
+      const at = async () => (await db(`SELECT to_char(registered_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS d FROM registrations WHERE phone = '9200000008'`))[0].d;
+      const store = (d: string) => db(`UPDATE registrations SET registered_at = $1::timestamptz WHERE phone = '9200000008'`, [`${d}T10:00:00+05:30`]);
+      const rows = [coded('Omar', '9200000008', 'Guntur', 'Sunday, 13th December, 2026', 'ABC123', { at: '1/12/2026 10:00:00' })];
+      await send(rows);
+      expect(await at()).toBe('2026-12-01');
+      for (const wrong of ['2026-01-12', '2026-12-20']) { // swapped, and after the slot itself
+        await store(wrong);
+        expect((await send(rows)).body.updated).toBe(1);
+        expect(await at()).toBe('2026-12-01');
+      }
+      expect((await send(rows)).body).toMatchObject({ added: 0, updated: 0 });
+      // An older row still never replaces a newer registration.
+      await store('2026-12-05');
+      await send(rows);
+      expect(await at()).toBe('2026-12-05');
+    });
+
+    it('rates people only on events that took place, compares callers fairly and estimates the next date', async () => {
+      const DAY = 86_400_000;
+      const day = (offset: number) => new Date(Date.now() + 5.5 * 3_600_000 + offset * DAY).toISOString().slice(0, 10);
+      const slot = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
+        .replace(/^(\w+),? (\d+) (\w+) (\d+)$/, '$1, $2th $3, $4');
+      const { id } = (await call(token, 'POST', '/platform/locations', { name: 'Vijayawada', city: 'Vijayawada', state: 'Andhra Pradesh' })).body;
+      // Three past events of 20 people, 10 for each caller. 10, 5 and 15 of them came, the first caller's students first.
+      const past = [[-28, 10, 1], [-21, 5, 5], [-14, 15, 12]];
+      const phone = (e: number, i: number) => `93000${String(e * 100 + i).padStart(5, '0')}`;
+      const booked = (e: number, count: number, offset: number, lead: number) => Array.from({ length: count }, (_, i) =>
+        coded(`V${e} ${i}`, phone(e, i), 'Vijayawada', slot(day(offset)), i % 20 < 10 ? 'GOOD01' : 'POOR01', { at: `${day(offset - lead)}T10:00:00+05:30` }));
+      await send([...past.flatMap(([offset, , lead], e) => booked(e, 20, offset, lead)), ...booked(7, 40, 7, 9), ...booked(8, 3, -35, 1)]);
+      for (const [e, [offset, came]] of past.entries()) {
+        const [ev] = await db(`INSERT INTO events (name, event_date, status, expected_students, location_id, slug) VALUES ($1, $2, 'completed', 20, $3, $1) RETURNING id`, [`vij-${e}`, day(offset), id]);
+        // The desk recorded them all as walk-ins, though every one had registered.
+        await db(`INSERT INTO event_participants (event_id, participant_id, registration_type, status) SELECT $1, id, 'walk_in', 'checked_in' FROM participants WHERE phone = ANY($2)`,
+          [ev.id, Array.from({ length: came }, (_, i) => phone(e, i))]);
+      }
+      const d = await get('/insights?city=vijayawada');
+      // The three people booked for a date without an event are registered, but neither came nor missed anything.
+      expect(d.totals).toMatchObject({ registered: 103, due: 60, came: 30, attended: 30, upcoming: 40, attendedOther: 0 });
+      expect(d.sources[0].codes.map((c: any) => [c.code, c.due, c.came, c.expected])).toEqual([['GOOD01', 30, 25, 15], ['POOR01', 30, 5, 15]]);
+      expect(d.lead).toEqual([{ bucket: 0, due: 20, came: 10 }, { bucket: 1, due: 20, came: 5 }, { bucket: 2, due: 20, came: 15 }]);
+      expect(d.upcoming).toEqual([expect.objectContaining({ city: 'vijayawada', date: day(7), booked: 40, early: 40, event: null, estimate: { events: 3, likely: 20, low: 10, high: 30 } })]);
+      expect(d.events.map((e: any) => [e.booked, e.bookedCame, e.walkIns])).toEqual([[20, 15, 0], [20, 5, 0], [20, 10, 0]]);
+      // The list behind "missed" holds exactly the people the dashboard counts.
+      expect((await get('/people?city=vijayawada&status=missed')).total).toBe(30);
+      // One caller's own numbers are still measured against everyone at the same events.
+      expect((await get('/insights?city=vijayawada&code=GOOD01')).sources[0]).toMatchObject({ due: 30, came: 25, expected: 15 });
+    });
   });
 });

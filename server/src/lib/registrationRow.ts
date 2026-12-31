@@ -62,13 +62,22 @@ export function parseSlot(raw: string): string | null {
   return m && month >= 0 ? isoDate(+m[3], month + 1, +m[1]) : null;
 }
 
-/** The sheet's "12/31/2026 13:44:31" (month first, Indian time) or an ISO time → an ISO time with its offset. */
-export function parseTimestamp(raw: string): string | null {
+/** People register up to three weeks ahead. Every row of the real sheet with only one possible date fits this. */
+const MAX_DAYS_AHEAD = 21;
+const daysBefore = (date: string, slot: string) => (Date.parse(slot) - Date.parse(date)) / 86_400_000;
+
+/**
+ * The sheet's "12/31/2026 13:44:31" (Indian time) or an ISO time → an ISO time with its offset.
+ * The sheet mixes month-first and day-first dates: "1/12/2026" is 1 December on a third of the rows it could
+ * be. The slot settles it, since nobody registers after their slot or months ahead of it.
+ */
+export function parseTimestamp(raw: string, slot: string | null = null): string | null {
   const m = raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[ ,]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
   if (m) {
-    // Month first, as this sheet writes it; a first number above 12 can only be a day.
-    const [month, day] = +m[1] > 12 ? [+m[2], +m[1]] : [+m[1], +m[2]];
-    const date = isoDate(+m[3], month, day);
+    const monthFirst = isoDate(+m[3], +m[1], +m[2]);
+    const dayFirst = isoDate(+m[3], +m[2], +m[1]);
+    const fits = (d: string | null) => d !== null && slot !== null && daysBefore(d, slot) >= 0 && daysBefore(d, slot) <= MAX_DAYS_AHEAD;
+    const date = (!fits(monthFirst) && fits(dayFirst) ? dayFirst : monthFirst) ?? dayFirst;
     const [h, min, s] = [+(m[4] ?? 0), +(m[5] ?? 0), +(m[6] ?? 0)];
     return date && h < 24 && min < 60 && s < 60 ? `${date}T${pad(h)}:${pad(min)}:${pad(s)}+05:30` : null;
   }
@@ -107,7 +116,7 @@ export function readRegistration(raw: RawRegistration, book: CityBook): { ok: Re
   const phone = normalizePhone(rawPhone);
   if (!phone) return { error: rawPhone ? 'Invalid mobile number' : 'Missing mobile number' };
   const slot = parseSlot(get('slot'));
-  const registeredAt = parseTimestamp(get('registeredAt'));
+  const registeredAt = parseTimestamp(get('registeredAt'), slot);
   const cityRaw = get('city', 150);
   const city = resolveCity(cityRaw, slot, registeredAt && indianDate(registeredAt), book);
   const key = cityKey(cityRaw);

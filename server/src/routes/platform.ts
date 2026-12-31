@@ -4,7 +4,7 @@ import { pool, withTransaction } from '../db/pool.js';
 import { adminOf, eventScope, isSuper, requireSuperAdmin } from '../lib/auth.js';
 import { AppError, badRequest, notFound } from '../lib/errors.js';
 import { audit } from '../lib/audit.js';
-import { invitedOnly, resolvePendingCities } from '../services/registrations.js';
+import { invitedOnly, resolvePendingCities, walkIn } from '../services/registrations.js';
 import { assertSlug, RESERVED_LOCATION_SLUGS, slugify } from '../lib/slug.js';
 
 /** Platform-wide endpoints: locations, admin accounts and the cross-location overview. */
@@ -172,7 +172,7 @@ platformRouter.get('/overview', async (req, res) => {
      LEFT JOIN locations l ON l.id = e.location_id
      LEFT JOIN LATERAL (
        SELECT COUNT(*) FILTER (WHERE registration_type = 'existing' AND NOT ${invitedOnly()})::int AS registered,
-              COUNT(*) FILTER (WHERE registration_type = 'walk_in')::int AS walk_ins,
+              COUNT(*) FILTER (WHERE ${walkIn('e.event_date')})::int AS walk_ins,
               COUNT(*) FILTER (WHERE seat_id IS NOT NULL)::int AS seated,
               COUNT(*) FILTER (WHERE status = 'waiting')::int AS waiting,
               COUNT(*) FILTER (WHERE check_in_time >= now() - interval '10 minutes')::int AS recent

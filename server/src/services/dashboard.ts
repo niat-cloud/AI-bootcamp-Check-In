@@ -1,6 +1,7 @@
 import { pool } from '../db/pool.js';
 import { arrivalTimeline } from '../lib/timeline.js';
-import { invitedOnly } from './registrations.js';
+import { groupColleges } from '../lib/colleges.js';
+import { cameAgain, cameBefore, CODE, invitedOnly, walkIn } from './registrations.js';
 
 /** Everyone who reached the venue, including those still waiting for a seat. */
 const ARRIVED = `ep.status IN ('waiting', 'checked_in')`;
@@ -14,12 +15,17 @@ const OTHER_SLOT = `(ep.from_registrations AND ep.booked_slot IS DISTINCT FROM $
 /** Source filter keys for registrations without a source (see `sourceCondition`). */
 export const NO_SOURCE = '__none';
 export const WALK_IN = '__walk_in';
+export const CAME_AGAIN = '__came_again';
+
+/** The marketing source. Some imported lists hold the invite code there instead: that code's source is meant. */
+const SOURCE = `COALESCE((SELECT c.source FROM invite_codes c WHERE c.code = upper(ep.source)), ep.source)`;
 
 /** SQL condition (and its parameter, if any) selecting one source group from the dashboard. */
 export function sourceCondition(key: string, paramIndex: number): { sql: string; param?: string } {
   if (key === NO_SOURCE) return { sql: `ep.source IS NULL AND ep.registration_type = 'existing'` };
-  if (key === WALK_IN) return { sql: `ep.source IS NULL AND ep.registration_type = 'walk_in'` };
-  return { sql: `lower(ep.source) = $${paramIndex}`, param: key.toLowerCase() };
+  if (key === WALK_IN) return { sql: `ep.source IS NULL AND ${walkIn()}` };
+  if (key === CAME_AGAIN) return { sql: `ep.source IS NULL AND ${cameAgain()}` };
+  return { sql: `lower(${SOURCE}) = $${paramIndex}`, param: key.toLowerCase() };
 }
 
 interface DashboardEvent {
@@ -37,7 +43,9 @@ export async function getDashboard<E extends DashboardEvent>(event: E) {
       pool.query(
         `SELECT
            COUNT(*) FILTER (WHERE ep.registration_type = 'existing' AND ${LISTED})::int AS registered,
-           COUNT(*) FILTER (WHERE ep.registration_type = 'walk_in')::int AS "walkIns",
+           COUNT(*) FILTER (WHERE ${walkIn('$2::date')})::int AS "walkIns",
+           COUNT(*) FILTER (WHERE ${cameAgain('$2::date')})::int AS "cameAgain",
+           COUNT(*) FILTER (WHERE ${ARRIVED} AND ${cameBefore('$2::date')})::int AS returning,
            COUNT(*) FILTER (WHERE ${ARRIVED})::int AS arrived,
            COUNT(*) FILTER (WHERE ep.seat_id IS NOT NULL)::int AS seated,
            COUNT(*) FILTER (WHERE ep.status = 'waiting')::int AS waiting,
@@ -110,11 +118,14 @@ export async function getDashboard<E extends DashboardEvent>(event: E) {
       expected: event.expectedStudents,
       registered: c.registered,
       walkIns: c.walkIns,
-      total: c.registered + c.walkIns,
+      // Back without registering again; and everyone here who has been to an earlier event, registered or not.
+      cameAgain: c.cameAgain,
+      returning: c.returning,
+      total: c.registered + c.walkIns + c.cameAgain,
       arrived: c.arrived,
       seated: c.seated,
       waiting: c.waiting,
-      notArrived: c.registered + c.walkIns - c.arrived,
+      notArrived: c.registered + c.walkIns + c.cameAgain - c.arrived,
       arrivedLast15Min: c.arrivedLast15Min,
       lastArrivalAt: c.lastArrivalAt as Date | null,
       withoutSource: c.withoutSource,
@@ -186,30 +197,44 @@ async function seatedList(eventId: number, order: 'ASC' | 'DESC', limit: number)
 
 /**
  * Registered → arrived for each marketing source. Sources are grouped case-insensitively and shown in
- * their most common spelling. Walk-ins and imported rows without a source get their own groups.
- * `key` is what the participants list and export take as their `source` filter.
+ * their most common spelling. Walk-ins, returning students and rows without a source get their own groups.
+ * `key` is what the participants list and export take as their `source` filter. `codes` splits a source by
+ * invite code: each one is a person who calls students and invites them.
  */
 async function sourceFunnel(eventId: number, date: string) {
   const { rows } = await pool.query(
-    `SELECT mode() WITHIN GROUP (ORDER BY ep.source COLLATE "C") AS label,
-       bool_and(ep.registration_type = 'walk_in') AS "walkIn",
-       COUNT(*)::int AS registered,
-       COUNT(*) FILTER (WHERE ${ARRIVED})::int AS arrived
-     FROM event_participants ep
-     -- A no-show from another date who came today would count as 100% show-up, so only this date's bookings are compared.
-     WHERE ep.event_id = $1 AND NOT ${OTHER_SLOT}
-     GROUP BY lower(ep.source), (ep.source IS NULL AND ep.registration_type = 'walk_in')
+    `WITH list AS MATERIALIZED (
+       SELECT ${SOURCE} AS source, CASE WHEN ep.source IS NOT NULL THEN 'source' WHEN ${walkIn('$2::date')} THEN 'walk_in'
+           WHEN ${cameAgain('$2::date')} THEN 'came_again' ELSE 'none' END AS kind, ${ARRIVED} AS arrived, p.phone,
+         (SELECT c.code FROM invite_codes c WHERE c.code = upper(ep.source)) AS code
+       FROM event_participants ep JOIN participants p ON p.id = ep.participant_id
+       -- A no-show from another date who came today would count as 100% show-up, so only this date's bookings are compared.
+       WHERE ep.event_id = $1 AND NOT ${OTHER_SLOT}
+     ), credited AS (
+       SELECT list.source, kind, arrived, COALESCE(list.code, reg.code) AS code
+       FROM list LEFT JOIN LATERAL (SELECT ${CODE} AS code FROM registrations r
+         WHERE r.phone = list.phone AND lower(r.source) = lower(list.source)
+         ORDER BY (r.slot_date = $2::date) DESC NULLS LAST, r.slot_date DESC NULLS LAST, r.registered_at DESC NULLS LAST LIMIT 1) reg ON true
+     )
+     SELECT GROUPING(x.code) = 1 AS total, mode() WITHIN GROUP (ORDER BY x.source COLLATE "C") AS label, lower(x.source) AS source, x.kind,
+       x.code, (SELECT c.person_name FROM invite_codes c WHERE c.code = x.code) AS name,
+       COUNT(*)::int AS registered, COUNT(*) FILTER (WHERE arrived)::int AS arrived
+     FROM credited x
+     GROUP BY GROUPING SETS ((lower(x.source), x.kind), (lower(x.source), x.kind, x.code))
      ORDER BY registered DESC, arrived DESC`,
     [eventId, date],
   );
-  return rows.map((r) => {
-    const kind: 'source' | 'walk_in' | 'none' = r.label ? 'source' : r.walkIn ? 'walk_in' : 'none';
+  const codes = rows.filter((r) => !r.total && r.code);
+  return rows.filter((r) => r.total).map((r) => {
+    const kind = r.kind as 'source' | 'walk_in' | 'came_again' | 'none';
     return {
-      key: kind === 'source' ? r.label as string : kind === 'walk_in' ? WALK_IN : NO_SOURCE,
-      source: r.label ?? (r.walkIn ? 'Walk-in' : 'Not specified'),
+      key: kind === 'source' ? r.label as string : kind === 'walk_in' ? WALK_IN : kind === 'came_again' ? CAME_AGAIN : NO_SOURCE,
+      source: r.label ?? { walk_in: 'Walk-in', came_again: 'Came again', none: 'Not specified', source: '' }[kind],
       kind,
       registered: r.registered as number,
       arrived: r.arrived as number,
+      codes: codes.filter((c) => c.source === r.source && c.kind === r.kind)
+        .map((c) => ({ code: c.code as string, name: c.name as string | null, registered: c.registered as number, arrived: c.arrived as number })),
     };
   });
 }
@@ -232,14 +257,17 @@ async function breakdown(eventId: number, date: string, column: 'p.location' | '
      ORDER BY arrived DESC, registered DESC, label`,
     [eventId, date],
   );
-  const named = rows.filter((r) => r.label);
-  const sum = (list: typeof rows) => ({
+  // Colleges are typed in dozens of spellings; counted together, as on the Registrations page.
+  const named = column === 'p.location' ? rows.filter((r) => r.label)
+    : groupColleges(rows.filter((r) => r.label).map((r) => ({ college: r.label, count: { registered: r.registered, attended: r.arrived } })))
+      .map((g) => ({ label: g.name, registered: g.registered, arrived: g.attended })).sort((a, b) => b.arrived - a.arrived || b.registered - a.registered);
+  const sum = (list: { registered: number; arrived: number }[]) => ({
     registered: list.reduce((n, r) => n + r.registered, 0),
     arrived: list.reduce((n, r) => n + r.arrived, 0),
   });
   return {
     rows: named.slice(0, top) as { label: string; registered: number; arrived: number }[],
     others: { count: Math.max(0, named.length - top), ...sum(named.slice(top)) },
-    missing: sum(rows.filter((r) => !r.label)),
+    missing: sum(rows.filter((r) => !r.label) as { registered: number; arrived: number }[]),
   };
 }

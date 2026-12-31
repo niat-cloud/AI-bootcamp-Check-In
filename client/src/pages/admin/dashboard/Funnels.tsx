@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { useEventHref } from '../AdminLayout';
 import { Link } from 'react-router-dom';
 import { pct, plural, type Breakdown, type SourceRow } from './data';
@@ -18,8 +19,8 @@ export function SourcePerformance({ sources, withoutSource, onPick }: {
   onPick: (key: string) => void;
 }) {
   const href = useEventHref();
-  const ranked = sources.filter((s) => s.kind !== 'walk_in').sort((a, b) => rate(b) - rate(a) || b.registered - a.registered);
-  const walkIn = sources.find((s) => s.kind === 'walk_in');
+  const atVenue = sources.filter((s) => s.kind === 'walk_in' || s.kind === 'came_again');
+  const ranked = sources.filter((s) => !atVenue.includes(s)).sort((a, b) => rate(b) - rate(a) || b.registered - a.registered);
   const comparable = ranked.filter((s) => s.kind === 'source' && s.registered >= MIN_FOR_RANKING);
   const registered = ranked.reduce((n, s) => n + s.registered, 0);
   const arrived = ranked.reduce((n, s) => n + s.arrived, 0);
@@ -47,10 +48,10 @@ export function SourcePerformance({ sources, withoutSource, onPick }: {
           <ul className="divide-y divide-niat-line/70">
             {ranked.map((s) => <SourceLine key={s.key} row={s} max={max} onPick={onPick} />)}
           </ul>
-          {walkIn && (
+          {atVenue.length > 0 && (
             <div className="mt-2 border-t border-niat-line pt-1">
-              <ul><SourceLine row={walkIn} max={max} /></ul>
-              <p className="text-xs text-niat-muted">Walk-ins register at the venue, so they always count as arrived.</p>
+              <ul>{atVenue.map((s) => <SourceLine key={s.key} row={s} max={max} />)}</ul>
+              <p className="text-xs text-niat-muted">These people didn’t register for this event, so they always count as arrived. “Came again” means they attended an earlier one.</p>
             </div>
           )}
         </div>
@@ -84,7 +85,29 @@ function SourceLine({ row: s, max, onPick }: { row: SourceRow; max: number; onPi
   ) : <span className="truncate text-sm font-semibold text-niat-text">{s.source}</span>;
 
   return (
-    <li className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1.5 py-3 sm:grid-cols-[minmax(0,9rem)_minmax(0,1fr)_5rem_4rem_6rem]">
+    <li className="py-3">
+      <SourceNumbers name={name} row={s} max={max} />
+      {s.codes.length > 0 && (
+        <details className="mt-2" open>
+          <summary className="cursor-pointer text-xs font-semibold text-niat-muted hover:text-niat-text">By invite code</summary>
+          <ul className="mt-1 space-y-2 rounded-xl bg-niat-warm-white px-3 py-2.5">
+            {s.codes.map((c) => (
+              <li key={c.code}>
+                <SourceNumbers row={c} max={Math.max(...s.codes.map((x) => x.registered))} name={
+                  <span className="truncate text-sm text-niat-text" title={c.code}>{c.name ?? c.code}{c.name && <span className="ml-1.5 text-xs text-niat-muted">{c.code}</span>}</span>} />
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </li>
+  );
+}
+
+function SourceNumbers({ name, row: s, max }: { name: ReactNode; row: { registered: number; arrived: number }; max: number }) {
+  const missing = s.registered - s.arrived;
+  return (
+    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1.5 sm:grid-cols-[minmax(0,9rem)_minmax(0,1fr)_5rem_4rem_6rem]">
       {name}
       <span className="text-right text-sm text-niat-muted tabular-nums sm:hidden">
         {s.arrived} / {s.registered} · <strong className="font-semibold text-niat-text">{pct(s.arrived, s.registered)}%</strong>
@@ -93,7 +116,7 @@ function SourceLine({ row: s, max, onPick }: { row: SourceRow; max: number; onPi
       <span className="hidden text-right text-sm text-niat-muted tabular-nums sm:block">{s.arrived} / {s.registered}</span>
       <span className="hidden text-right text-sm font-semibold text-niat-text tabular-nums sm:block">{pct(s.arrived, s.registered)}%</span>
       <span className="hidden text-right text-sm text-niat-muted tabular-nums sm:block">{missing}</span>
-    </li>
+    </div>
   );
 }
 
