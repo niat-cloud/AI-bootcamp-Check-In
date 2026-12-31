@@ -110,7 +110,9 @@ importRouter.post('/import', async (req, res) => {
     const { rows: registrations } = await client.query(
       `INSERT INTO event_participants (event_id, participant_id, registration_type, source, import_batch_id)
        SELECT $1, u.participant_id, 'existing', u.source, $4 FROM unnest($2::int[], $3::text[]) AS u (participant_id, source)
-       ON CONFLICT (event_id, participant_id) DO UPDATE SET source = COALESCE(EXCLUDED.source, event_participants.source)
+       ON CONFLICT (event_id, participant_id) DO UPDATE SET source = COALESCE(EXCLUDED.source, event_participants.source),
+         -- On an admin's own list now, so the automatic list no longer manages (or removes) them.
+         from_registrations = false
        RETURNING (xmax = 0) AS inserted`,
       [eventId, people.map((p) => p.id), people.map((p) => accepted.get(p.phone)!.source), batch.id],
     );
@@ -191,8 +193,8 @@ importRouter.post('/copy-from/:sourceId', async (req, res) => {
       [eventId, `Copied from ${source.name} (${source.date})`, adminOf(req).email],
     );
     const { rowCount } = await client.query(
-      `INSERT INTO event_participants (event_id, participant_id, registration_type, source, import_batch_id)
-       SELECT $1, participant_id, 'existing', source, $3 FROM event_participants WHERE event_id = $2
+      `INSERT INTO event_participants (event_id, participant_id, registration_type, source, import_batch_id, from_registrations, booked_slot)
+       SELECT $1, participant_id, 'existing', source, $3, from_registrations, booked_slot FROM event_participants WHERE event_id = $2
        ON CONFLICT (event_id, participant_id) DO NOTHING`,
       [eventId, sourceId, batch.id],
     );
@@ -221,7 +223,7 @@ importRouter.get('/imports', async (req, res) => {
   const { rows: [earlier] } = await pool.query(
     `SELECT COUNT(*)::int AS remaining,
        COUNT(*) FILTER (WHERE seat_id IS NOT NULL OR status <> 'registered')::int AS arrived
-     FROM event_participants WHERE event_id = $1 AND registration_type = 'existing' AND import_batch_id IS NULL`,
+     FROM event_participants WHERE event_id = $1 AND registration_type = 'existing' AND import_batch_id IS NULL AND NOT from_registrations`,
     [eventId],
   );
   res.json({ batches, earlier });
@@ -238,7 +240,7 @@ importRouter.post('/imports/:batchId/remove', async (req, res) => {
   const actor = adminOf(req).email;
   if (raw === 'earlier') {
     return res.json(await removeRegistrations(eventId,
-      `ep.event_id = $1 AND ep.registration_type = 'existing' AND ep.import_batch_id IS NULL`, [eventId],
+      `ep.event_id = $1 AND ep.registration_type = 'existing' AND ep.import_batch_id IS NULL AND NOT ep.from_registrations`, [eventId],
       { includeArrived: false, actor, reason: 'earlier imports' }));
   }
   const batchId = Number(raw);

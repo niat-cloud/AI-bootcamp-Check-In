@@ -5,6 +5,7 @@ import { planRoomTeams } from '../lib/allocation.js';
 import { adminOf, canAccessLocation, eventScope, isSuper, type AdminUser } from '../lib/auth.js';
 import { AppError, badRequest, notFound } from '../lib/errors.js';
 import { assertSlug, dateSlug, uniqueEventSlug } from '../lib/slug.js';
+import { closeEventList, invitedOnly, trySyncEvent } from '../services/registrations.js';
 import { allocateWaiting, createRoom, deleteRoom, moveRoom, updateRoom } from '../services/rooms.js';
 import { generateTeamsAndSeats } from '../services/teams.js';
 
@@ -13,7 +14,7 @@ export const eventsRouter = Router();
 const EVENT_COLUMNS = `e.id, e.name, e.event_date AS "date", e.event_time AS "time", e.status,
   e.expected_students AS "expectedStudents", e.team_size AS "teamSize", e.seat_labels AS "seatLabels",
   e.team_name_prefix AS "teamNamePrefix", e.active_pool_size AS "activePoolSize",
-  e.pool_fill_threshold AS "poolFillThreshold", e.checkin_enabled AS "checkinEnabled", e.submission_mode AS "submissionMode", e.created_at AS "createdAt",
+  e.pool_fill_threshold AS "poolFillThreshold", e.checkin_enabled AS "checkinEnabled", e.submission_mode AS "submissionMode", e.auto_registrations AS "autoRegistrations", e.created_at AS "createdAt",
   e.activated_at AS "activatedAt", e.completed_at AS "completedAt",
   e.location_id AS "locationId", e.slug, l.name AS "locationName", l.slug AS "locationSlug",
   CASE WHEN l.slug IS NOT NULL AND e.slug IS NOT NULL THEN '/' || l.slug || '/' || e.slug END AS "publicPath"`;
@@ -70,7 +71,7 @@ eventsRouter.get('/', async (req, res) => {
   }
   const { rows } = await pool.query(
     `SELECT ${EVENT_COLUMNS},
-       (SELECT COUNT(*)::int FROM event_participants ep WHERE ep.event_id = e.id) AS "participantCount",
+       (SELECT COUNT(*)::int FROM event_participants ep WHERE ep.event_id = e.id AND NOT ${invitedOnly()}) AS "participantCount",
        (SELECT COUNT(*)::int FROM event_participants ep WHERE ep.event_id = e.id AND ep.seat_id IS NOT NULL) AS "checkedInCount"
      FROM ${EVENT_FROM} WHERE ${where} ORDER BY e.event_date DESC, e.id DESC`,
     params,
@@ -109,11 +110,13 @@ eventsRouter.post('/', async (req, res) => {
   try {
     const { rows: [{ id }] } = await pool.query(
       `INSERT INTO events (name, event_date, event_time, expected_students, team_size, seat_labels,
-         team_name_prefix, active_pool_size, pool_fill_threshold, location_id, slug, checkin_enabled, submission_mode)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id`,
+         team_name_prefix, active_pool_size, pool_fill_threshold, location_id, slug, checkin_enabled, submission_mode, auto_registrations)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $12) RETURNING id`,
       [v.name, v.date, v.time, v.expectedStudents, v.teamSize, v.seatLabels, v.teamNamePrefix, v.activePoolSize,
         v.poolFillThreshold, locationId, slug, v.checkinEnabled, v.submissionMode],
     );
+    // A check-in event starts with its city's registrations; nobody has to import a list.
+    if (v.checkinEnabled) await trySyncEvent(id);
     res.status(201).json(await loadEvent(id));
   } catch (err) {
     throw slugConflict(err);
@@ -155,7 +158,8 @@ eventsRouter.patch('/:id', async (req, res) => {
     await pool.query(
       `UPDATE events SET name = $2, event_date = $3, event_time = $4, expected_students = $5, team_size = $6,
          seat_labels = $7, team_name_prefix = $8, active_pool_size = $9, pool_fill_threshold = $10,
-         location_id = $11, slug = $12, checkin_enabled = $13, submission_mode = $14
+         location_id = $11, slug = $12, checkin_enabled = $13, submission_mode = $14,
+         auto_registrations = $13 AND (auto_registrations OR NOT checkin_enabled)
        WHERE id = $1`,
       [id, v.name, v.date, v.time, v.expectedStudents, v.teamSize, v.seatLabels, v.teamNamePrefix, v.activePoolSize,
         v.poolFillThreshold, locationId, slug, v.checkinEnabled, v.submissionMode],
@@ -163,6 +167,8 @@ eventsRouter.patch('/:id', async (req, res) => {
   } catch (err) {
     throw slugConflict(err);
   }
+  // Another date, location or kind of event means another list.
+  if (v.date !== current.date || locationId !== current.locationId || v.checkinEnabled !== current.checkinEnabled) await trySyncEvent(id);
   res.json(await loadEvent(id));
 });
 
@@ -196,6 +202,7 @@ eventsRouter.post('/:id/activate', async (req, res) => {
     await client.query(`UPDATE events SET status = 'active', activated_at = now() WHERE id = $1`, [id]);
     return { teams };
   });
+  await trySyncEvent(id);
   res.json({ ...(await loadEvent(id)), teamsCreated: result.teams });
 });
 
@@ -206,6 +213,9 @@ eventsRouter.post('/:id/complete', async (req, res) => {
     [id],
   );
   if (!rowCount) throw new AppError(409, 'BAD_STATUS', 'Only an active event can be completed.');
+  // The event is complete either way; the next sync repeats this if it fails.
+  await closeEventList(id).catch((err) =>
+    console.error(JSON.stringify({ level: 'error', msg: 'closing the event list failed', eventId: id, error: (err as Error).message })));
   res.json(await loadEvent(id));
 });
 

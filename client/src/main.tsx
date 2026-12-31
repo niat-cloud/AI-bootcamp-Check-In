@@ -18,6 +18,7 @@ const EventSetup = lazy(() => import('./pages/admin/EventSetup'));
 const Events = lazy(() => import('./pages/admin/Events'));
 const Import = lazy(() => import('./pages/admin/Import'));
 const Participants = lazy(() => import('./pages/admin/Participants'));
+const Registrations = lazy(() => import('./pages/admin/Registrations'));
 const Teams = lazy(() => import('./pages/admin/Teams'));
 const Export = lazy(() => import('./pages/admin/Export'));
 const Projects = lazy(() => import('./pages/admin/Projects'));
@@ -37,6 +38,7 @@ createRoot(document.getElementById('root')!).render(
             <Route path="events/new" element={<EventSetup create />} />
             {/* Layer 2: platform-wide pages. */}
             <Route path="overview" element={<Overview />} />
+            <Route path="registrations" element={<Registrations />} />
             <Route path="locations" element={<Locations />} />
             <Route path="admins" element={<Admins />} />
             {/* Layer 3: inside one event. */}

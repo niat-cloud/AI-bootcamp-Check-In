@@ -14,7 +14,8 @@
     "test": "npm run test -w server",
     "demo": "tsx demo/demo.ts start",
     "demo:seed": "tsx demo/demo.ts seed",
-    "demo:reset": "tsx demo/demo.ts reset"
+    "demo:reset": "tsx demo/demo.ts reset",
+    "registrations:load": "npm run registrations:load -w server --"
   },
   "devDependencies": {
     "concurrently": "^9.1.0",

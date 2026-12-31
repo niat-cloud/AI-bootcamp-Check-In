@@ -30,6 +30,12 @@ export function KpiRow({ data, now, showCallList }: { data: DashboardData; now: 
             {s.expected > 0 && <> · {pct(s.arrived, s.expected)}% of {s.expected.toLocaleString('en-IN')} expected</>}
           </span>
         </div>
+        {s.otherSlots > 0 && (
+          <p className="mt-1 text-[13px] text-niat-muted">
+            Booked this date: <strong className="font-semibold text-niat-text">{s.slotArrived.toLocaleString('en-IN')} of {s.slotRegistered.toLocaleString('en-IN')}</strong> came ({pct(s.slotArrived, s.slotRegistered)}%).
+            {' '}From other dates: <strong className="font-semibold text-niat-text">{s.otherSlotsArrived.toLocaleString('en-IN')}</strong> came.
+          </p>
+        )}
         <div className="mt-auto pt-3">
           {/* Everyone registered, split by where they are now. */}
           <div className="flex h-2.5 w-full gap-0.5 overflow-hidden rounded" role="img"
@@ -47,7 +53,7 @@ export function KpiRow({ data, now, showCallList }: { data: DashboardData; now: 
         </div>
       </div>
 
-      <Tile label="Not arrived" value={s.notArrived} hint="Registered, not here yet"
+      <Tile label="Not arrived" value={s.notArrived} hint={s.otherSlots > 0 ? 'Booked this date, not here yet' : 'Registered, not here yet'}
         action={s.notArrived > 0 && <button type="button" onClick={showCallList} className="cursor-pointer text-sm font-semibold text-niat-maroon hover:underline">Call list <span aria-hidden="true">→</span></button>} />
       <Tile label="Waiting for a seat" value={s.waiting} tone={s.waiting > 0 ? 'warn' : undefined}
         hint={s.waiting > 0 && oldestWait ? `Longest wait ${duration(minutesSince(oldestWait, now))}` : 'Everyone who arrived has a seat'}

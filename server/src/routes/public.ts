@@ -6,6 +6,7 @@ import { signClaim, verifyClaim } from '../lib/auth.js';
 import { AppError } from '../lib/errors.js';
 import { maskPhone } from '../lib/phone.js';
 import { clientIp, rateLimiter } from '../lib/rateLimit.js';
+import { invitedOnly } from '../services/registrations.js';
 import { detailsInput, eventNotActiveError, noCheckinError, registerAndSeat, requirePhone } from '../services/checkin.js';
 import {
   checkTeamName, collegeClassmates, collegeLead, collegeSubmissionInput, submitTeamNameProject, teamNameInput, teamNameSubmissionInput, memberInput, publicRooms, publicTeam, submissionInput,
@@ -141,9 +142,11 @@ publicRouter.post('/events/:location/:slug/find-by-name', async (req, res) => {
     `SELECT ep.id, p.name, p.school_college, (ep.seat_id IS NOT NULL OR ep.status = 'waiting') AS checked_in
      FROM event_participants ep JOIN participants p ON p.id = ep.participant_id
      WHERE ep.event_id = $1 AND ${words.map((_, i) => `lower(p.name) LIKE $${i + 2}`).join(' AND ')}
+       -- The list also holds the city's registrations for other dates: those show only for their full name.
+       AND (NOT ${invitedOnly('$' + (words.length + 3) + '::date')} OR lower(p.name) = $${words.length + 4})
      ORDER BY (lower(p.name) LIKE $${words.length + 2}) DESC, p.name
      LIMIT 8`,
-    [event.id, ...words.map((w) => `%${likeEscape(w)}%`), `${likeEscape(words[0])}%`],
+    [event.id, ...words.map((w) => `%${likeEscape(w)}%`), `${likeEscape(words[0])}%`, event.date, words.join(' ')],
   );
   // Someone already checked in can't be picked again, so a name can never be used to take a seat twice.
   res.json(rows.map((r) => ({

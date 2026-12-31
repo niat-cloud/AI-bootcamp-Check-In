@@ -27,7 +27,7 @@ npm run dev                 # API on :4000, web app on http://localhost:5173
 
 1. **Super admin → Locations:** add each city or campus. Its link name starts every event URL there.
 2. **Admin → Event Setup:** create the event (location, date, expected students, team size, seat labels), then add rooms with capacity and priority. The public link and QR code appear right away.
-3. **Admin → Import Participants:** upload `.xlsx` / `.csv` (Name, Phone, School/College and Source; Class, Parent Phone and Area are optional, in any column order), or copy the list from a previous event of the same location.
+3. **Participants arrive by themselves.** A check-in event lists everyone registered in its city who hasn't attended yet (see [Registrations](#registrations)). To add people who aren't in the registrations sheet, use **Admin → Import Participants:** upload `.xlsx` / `.csv` (Name, Phone, School/College and Source; Class, Parent Phone and Area are optional, in any column order), or copy the list from a previous event of the same location.
    - **Source** is the marketing channel the person came through (CBA, Pass, DM, Outbound …). Only admins see it: it is on the dashboard, the participants list and the export, and never on the student check-in pages. Re-importing a file fills in or corrects the source of people already on the list.
    - The dashboard's **Marketing** tab ranks sources by show-up rate (registered → arrived), lists the top areas and schools, and has a **call list** of registered people who haven't arrived yet (filter by source, export as CSV). Areas come from the Area column, and students give theirs when they check in.
 4. **Activate** the event. This opens the event page and the gate kiosk. Team size, seat labels, the location and the link are fixed after this. Rooms and their capacity can still change.
@@ -47,6 +47,20 @@ npm run dev                 # API on :4000, web app on http://localhost:5173
 8. **Complete** the event when it's over. Data stays available for export.
 
 Several events (in different locations, or the same one) can be live at the same time. Each event has its own lock, so they never slow each other down.
+
+## Registrations
+
+Every sign-up from the registration page lives in one table, `registrations`, whatever the city. The Google Sheet sends new rows every minute; [`integrations/google-sheet`](integrations/google-sheet/README.md) has the script and a guide for the person who manages the sheet. The server needs `REGISTRATION_SYNC_KEY`.
+
+- **City, not slot, decides the list.** Most people miss the slot they booked and are called for a later one, so an event lists everyone in its city who hasn't checked in at any event. The slot is shown as a label and a filter: *booked this date*, *missed an earlier slot*, *booked a later slot*.
+- **Counts stay honest.** People who booked another date count towards an event only once they arrive, and the show-up rate compares only this date's bookings.
+- **An event's city** is its location's City field, or the city in its name, so *Hyderabad – Madhapur* uses Hyderabad's registrations.
+- **Unknown places** wait under **Admin → Registrations** until the super admin picks a city, which is remembered. An area or a blank counts as Hyderabad for slots up to 18 Oct 2026, when events ran only there (`server/src/lib/cities.ts`).
+- **Changes made by hand win.** Someone removed from an event isn't added back, and an imported person stays. Details given at check-in are never overwritten by the sheet.
+- **When an event is completed,** people who were only invited leave its list, and those who attended leave the lists of the city's other open events.
+- The automatic list can be switched off per event on the Import page. Events created before this feature have it off. College events never use it.
+
+To check or load an exported sheet by hand: `npm run registrations:load -- "path/to/file.tsv"` prints a report and saves nothing; add `--write` to save.
 
 ## College events (no check-in)
 
@@ -84,6 +98,7 @@ npm test     # unit tests; with DATABASE_URL set, also the full DB scenarios (in
    - `DATABASE_SSL` = `true`
    - `AUTH_SECRET`: a long random string that signs admin sessions. If it isn't set, a key derived from `DATABASE_URL` is used.
    - `SUPER_ADMIN_EMAIL` / `SUPER_ADMIN_PASSWORD`: the first super admin. **Required in production**: the server refuses to create a super admin with the documented default password on Vercel.
+   - `REGISTRATION_SYNC_KEY`: a long random string that lets the registrations Google Sheet send new sign-ups (see [Registrations](#registrations)). Until it is set, nothing can be sent in.
    - `EVENT_TIMEZONE` = `Asia/Kolkata` (optional)
    - `ANTHROPIC_API_KEY` (main), `OPENAI_API_KEY` and/or `GEMINI_API_KEY`: API keys for AI project scoring. Every provider with a key is used in that order: if one fails for a project, the next one scores it. `PROJECT_EVAL_MODEL` (Claude, default `claude-sonnet-5-5`), `OPENAI_MODEL` and `GEMINI_MODEL` pick the models.
    - `PROJECT_EVAL_BUDGET_USD` (default `10`): spending limit for Claude scoring across all events. Each evaluation records its tokens and cost; the Projects page shows the spend, and scoring stops once the limit is reached. A typical project costs about $0.017 on Sonnet 5.5 (about 3,700 tokens in, 1,000 out).

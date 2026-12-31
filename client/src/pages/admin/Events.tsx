@@ -95,7 +95,7 @@ export default function Events() {
                             <span className="text-niat-muted">{e.status === 'draft' ? 'Registered' : 'Seated'}</span>
                             <span className="tabular-nums text-niat-muted">
                               {e.status === 'draft'
-                                ? <><b className="text-niat-text">{people}</b> imported</>
+                                ? <><b className="text-niat-text">{people}</b> people</>
                                 : <><b className="text-niat-text">{seated}</b> / {people}</>}
                             </span>
                           </div>

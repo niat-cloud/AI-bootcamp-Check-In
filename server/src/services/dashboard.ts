@@ -1,10 +1,15 @@
 import { pool } from '../db/pool.js';
 import { arrivalTimeline } from '../lib/timeline.js';
+import { invitedOnly } from './registrations.js';
 
 /** Everyone who reached the venue, including those still waiting for a seat. */
 const ARRIVED = `ep.status IN ('waiting', 'checked_in')`;
 /** When someone reached the venue. Seats given before arrival times were recorded only have a check-in time. */
 const ARRIVED_AT = `COALESCE(ep.arrived_at, ep.check_in_time)`;
+/** On this event's books: booked or imported for it, or here. People only invited from other dates are not. */
+const LISTED = `NOT ${invitedOnly('$2::date')}`;
+/** Booked another date than this event's ($2). */
+const OTHER_SLOT = `(ep.from_registrations AND ep.booked_slot IS DISTINCT FROM $2::date)`;
 
 /** Source filter keys for registrations without a source (see `sourceCondition`). */
 export const NO_SOURCE = '__none';
@@ -19,6 +24,7 @@ export function sourceCondition(key: string, paramIndex: number): { sql: string;
 
 interface DashboardEvent {
   id: number;
+  date: string;
   status: string;
   expectedStudents: number;
 }
@@ -30,16 +36,20 @@ export async function getDashboard<E extends DashboardEvent>(event: E) {
     await Promise.all([
       pool.query(
         `SELECT
-           COUNT(*) FILTER (WHERE ep.registration_type = 'existing')::int AS registered,
+           COUNT(*) FILTER (WHERE ep.registration_type = 'existing' AND ${LISTED})::int AS registered,
            COUNT(*) FILTER (WHERE ep.registration_type = 'walk_in')::int AS "walkIns",
            COUNT(*) FILTER (WHERE ${ARRIVED})::int AS arrived,
            COUNT(*) FILTER (WHERE ep.seat_id IS NOT NULL)::int AS seated,
            COUNT(*) FILTER (WHERE ep.status = 'waiting')::int AS waiting,
            COUNT(*) FILTER (WHERE ${ARRIVED} AND ${ARRIVED_AT} >= now() - interval '15 minutes')::int AS "arrivedLast15Min",
-           COUNT(*) FILTER (WHERE ep.registration_type = 'existing' AND ep.source IS NULL)::int AS "withoutSource",
+           COUNT(*) FILTER (WHERE ep.registration_type = 'existing' AND ep.source IS NULL AND NOT ${OTHER_SLOT})::int AS "withoutSource",
+           COUNT(*) FILTER (WHERE ep.registration_type = 'existing' AND NOT ${OTHER_SLOT})::int AS "slotRegistered",
+           COUNT(*) FILTER (WHERE ep.registration_type = 'existing' AND NOT ${OTHER_SLOT} AND ${ARRIVED})::int AS "slotArrived",
+           COUNT(*) FILTER (WHERE ${OTHER_SLOT})::int AS "otherSlots",
+           COUNT(*) FILTER (WHERE ${OTHER_SLOT} AND ${ARRIVED})::int AS "otherSlotsArrived",
            max(${ARRIVED_AT}) FILTER (WHERE ${ARRIVED}) AS "lastArrivalAt"
          FROM event_participants ep WHERE ep.event_id = $1`,
-        [id],
+        [id, event.date],
       ),
       pool.query(
         `SELECT r.id, r.name, r.capacity, r.priority, r.is_active AS "isActive",
@@ -79,9 +89,9 @@ export async function getDashboard<E extends DashboardEvent>(event: E) {
          GROUP BY 1 ORDER BY 1`,
         [id],
       ),
-      sourceFunnel(id),
-      breakdown(id, 'p.location'),
-      breakdown(id, 'p.school_college'),
+      sourceFunnel(id, event.date),
+      breakdown(id, event.date, 'p.location'),
+      breakdown(id, event.date, 'p.school_college'),
       answerCounts(id),
     ]);
 
@@ -108,6 +118,12 @@ export async function getDashboard<E extends DashboardEvent>(event: E) {
       arrivedLast15Min: c.arrivedLast15Min,
       lastArrivalAt: c.lastArrivalAt as Date | null,
       withoutSource: c.withoutSource,
+      // The show-up rate: only people who booked this date (or were imported for it), of whom how many came.
+      slotRegistered: c.slotRegistered,
+      slotArrived: c.slotArrived,
+      // Invited from other dates, and how many of them came.
+      otherSlots: c.otherSlots,
+      otherSlotsArrived: c.otherSlotsArrived,
       capacity: activeRooms.reduce((n, r) => n + r.capacity, 0),
       seatsLeft: activeRooms.reduce((n, r) => n + Math.max(0, r.capacity - r.used), 0),
     },
@@ -173,17 +189,18 @@ async function seatedList(eventId: number, order: 'ASC' | 'DESC', limit: number)
  * their most common spelling. Walk-ins and imported rows without a source get their own groups.
  * `key` is what the participants list and export take as their `source` filter.
  */
-async function sourceFunnel(eventId: number) {
+async function sourceFunnel(eventId: number, date: string) {
   const { rows } = await pool.query(
     `SELECT mode() WITHIN GROUP (ORDER BY ep.source COLLATE "C") AS label,
        bool_and(ep.registration_type = 'walk_in') AS "walkIn",
        COUNT(*)::int AS registered,
        COUNT(*) FILTER (WHERE ${ARRIVED})::int AS arrived
      FROM event_participants ep
-     WHERE ep.event_id = $1
+     -- A no-show from another date who came today would count as 100% show-up, so only this date's bookings are compared.
+     WHERE ep.event_id = $1 AND NOT ${OTHER_SLOT}
      GROUP BY lower(ep.source), (ep.source IS NULL AND ep.registration_type = 'walk_in')
      ORDER BY registered DESC, arrived DESC`,
-    [eventId],
+    [eventId, date],
   );
   return rows.map((r) => {
     const kind: 'source' | 'walk_in' | 'none' = r.label ? 'source' : r.walkIn ? 'walk_in' : 'none';
@@ -201,7 +218,7 @@ async function sourceFunnel(eventId: number) {
  * Registered → arrived grouped by a free-text participant column (area, school), case- and
  * space-insensitively. The top groups by arrivals, then the long tail and missing values as totals.
  */
-async function breakdown(eventId: number, column: 'p.location' | 'p.school_college', top = 8) {
+async function breakdown(eventId: number, date: string, column: 'p.location' | 'p.school_college', top = 8) {
   const { rows } = await pool.query(
     `SELECT mode() WITHIN GROUP (ORDER BY g.label COLLATE "C") AS label,
        COUNT(*)::int AS registered,
@@ -209,11 +226,11 @@ async function breakdown(eventId: number, column: 'p.location' | 'p.school_colle
      FROM (
        SELECT NULLIF(btrim(regexp_replace(${column}, '\\s+', ' ', 'g')), '') AS label, ${ARRIVED} AS arrived
        FROM event_participants ep JOIN participants p ON p.id = ep.participant_id
-       WHERE ep.event_id = $1
+       WHERE ep.event_id = $1 AND ${LISTED}
      ) g
      GROUP BY lower(g.label)
      ORDER BY arrived DESC, registered DESC, label`,
-    [eventId],
+    [eventId, date],
   );
   const named = rows.filter((r) => r.label);
   const sum = (list: typeof rows) => ({

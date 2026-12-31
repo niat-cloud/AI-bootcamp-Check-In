@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { api, type EventInfo } from '../../lib/api';
 import { downloadCsv, fieldsFor, guessMapping, normalizePhone, parseFile, type FieldKey, type ParsedSheet } from '../../lib/parseSheet';
 import { NoEvent, PageHeader, useAdmin } from './AdminLayout';
+import AutoList from './AutoList';
 import { EmptyState, Icons } from './kit';
 
 /** A blank file with the right headings, so the team fills the list in a shape the import reads first time. */
@@ -66,7 +67,7 @@ export default function Import() {
 
   const [importsKey, setImportsKey] = useState(0);
   const loadCount = () => {
-    if (event) api<{ total: number }>(`/events/${event.id}/participants?q=`).then((r) => setParticipantCount(r.total));
+    if (event) api<{ total: number }>(`/events/${event.id}/participants?slot=this`).then((r) => setParticipantCount(r.total));
     setImportsKey((k) => k + 1);
   };
   useEffect(loadCount, [event?.id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -153,9 +154,11 @@ export default function Import() {
     <div>
       <PageHeader
         title="Import Participants"
-        subtitle={<>{event.name} · <b className="font-semibold text-niat-text tabular-nums">{participantCount ?? '…'}</b> participants registered</>}
+        subtitle={<>{event.name} · <b className="font-semibold text-niat-text tabular-nums">{participantCount ?? '…'}</b> registered for this event</>}
         actions={<button type="button" className="btn-secondary" onClick={() => downloadTemplate(college)}>{Icons.download} Blank template</button>}
       />
+
+      <AutoList event={event} onChanged={loadCount} />
 
       <Steps current={summary ? 3 : sheet ? 1 : 0} />
 
