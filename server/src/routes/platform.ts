@@ -4,6 +4,7 @@ import { pool, withTransaction } from '../db/pool.js';
 import { adminOf, eventScope, isSuper, requireSuperAdmin } from '../lib/auth.js';
 import { AppError, badRequest, notFound } from '../lib/errors.js';
 import { audit } from '../lib/audit.js';
+import { invitedOnly, resolvePendingCities } from '../services/registrations.js';
 import { assertSlug, RESERVED_LOCATION_SLUGS, slugify } from '../lib/slug.js';
 
 /** Platform-wide endpoints: locations, admin accounts and the cross-location overview. */
@@ -44,6 +45,10 @@ const slugTaken = (err: unknown) => (err as { code?: string }).code === '23505'
   ? new AppError(409, 'SLUG_TAKEN', 'Another location already uses this link name.')
   : err;
 
+/** Registrations may have been waiting for this city. A failure here never undoes the location change. */
+const matchCities = () => resolvePendingCities().catch((err) =>
+  console.error(JSON.stringify({ level: 'error', msg: 'matching registrations to cities failed', error: (err as Error).message })));
+
 platformRouter.post('/locations', requireSuperAdmin, async (req, res) => {
   const v = locationInput.parse(req.body);
   const slug = locationSlug(v);
@@ -53,6 +58,7 @@ platformRouter.post('/locations', requireSuperAdmin, async (req, res) => {
        RETURNING id, name, city, state, slug, is_active AS "isActive"`,
       [v.name, v.city, v.state, slug, v.isActive ?? true],
     );
+    await matchCities();
     res.status(201).json(loc);
   } catch (err) {
     throw slugTaken(err);
@@ -78,6 +84,7 @@ platformRouter.patch('/locations/:locationId', requireSuperAdmin, async (req, re
        WHERE id = $1 RETURNING id, name, city, state, slug, is_active AS "isActive"`,
       [id, v.name, v.city, v.state, slug, v.isActive ?? null],
     );
+    await matchCities();
     res.json(loc);
   } catch (err) {
     throw slugTaken(err);
@@ -164,7 +171,7 @@ platformRouter.get('/overview', async (req, res) => {
      FROM events e
      LEFT JOIN locations l ON l.id = e.location_id
      LEFT JOIN LATERAL (
-       SELECT COUNT(*) FILTER (WHERE registration_type = 'existing')::int AS registered,
+       SELECT COUNT(*) FILTER (WHERE registration_type = 'existing' AND NOT ${invitedOnly()})::int AS registered,
               COUNT(*) FILTER (WHERE registration_type = 'walk_in')::int AS walk_ins,
               COUNT(*) FILTER (WHERE seat_id IS NOT NULL)::int AS seated,
               COUNT(*) FILTER (WHERE status = 'waiting')::int AS waiting,
@@ -185,7 +192,7 @@ platformRouter.get('/overview', async (req, res) => {
        COUNT(DISTINCT ep.participant_id)::int AS "uniqueStudents"
      FROM locations l
      LEFT JOIN events e ON e.location_id = l.id
-     LEFT JOIN event_participants ep ON ep.event_id = e.id
+     LEFT JOIN event_participants ep ON ep.event_id = e.id AND NOT ${invitedOnly()}
      WHERE ${locScope} GROUP BY l.id ORDER BY l.name`,
     locParams,
   );

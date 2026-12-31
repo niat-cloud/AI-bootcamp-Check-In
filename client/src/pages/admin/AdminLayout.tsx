@@ -150,6 +150,7 @@ function workspaceSections(user: AdminUser, pendingAdmins: number): NavSection[]
     items: [
       { to: '/admin', label: 'Events', end: true, icon: icons.events },
       { to: '/admin/overview', label: isSuper ? 'All Locations live' : 'Live overview', icon: platformIcon },
+      { to: '/admin/registrations', label: 'Registrations', icon: icons.participants },
     ],
   }];
   if (isSuper) {

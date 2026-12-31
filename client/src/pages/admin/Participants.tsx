@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import ConfirmButton from '../../components/ConfirmButton';
 import { classLabel, GRADE_LABEL, LUNCH_LABEL, STREAM_LABEL, type Grade, type Lunch, type Stream } from '../../lib/answers';
-import { api, formatTime, type ApiError } from '../../lib/api';
+import { api, formatDate, formatTime, type ApiError } from '../../lib/api';
 import { NoEvent, PageHeader, useAdmin, useEventHref } from './AdminLayout';
 import { Avatar, formatPhone, Icons } from './kit';
 
@@ -26,6 +26,8 @@ interface ParticipantRow {
   stream: Stream | null;
   studyDetail: string | null;
   lunch: Lunch | null;
+  /** The date they registered for, when the event's automatic list added them. */
+  bookedSlot: string | null;
 }
 
 /** Only people who haven't arrived can be removed; anyone checked in or waiting keeps their place. */
@@ -39,6 +41,13 @@ const FILTERS = [
   { key: 'walk_in', label: 'Walk-ins' },
   { key: 'veg', label: '🥗 Veg' },
   { key: 'non_veg', label: '🍗 Non-veg' },
+];
+
+const SLOTS = [
+  { key: '', label: 'Any slot' },
+  { key: 'this', label: 'Booked this date' },
+  { key: 'earlier', label: 'Missed an earlier slot' },
+  { key: 'later', label: 'Booked a later slot' },
 ];
 
 export default function Participants() {
@@ -55,6 +64,12 @@ export default function Participants() {
     const initial = params.get('filter');
     return FILTERS.some((f) => f.key === initial) ? initial! : 'all';
   });
+  const slot = SLOTS.some((s) => s.key === params.get('slot')) ? params.get('slot')! : '';
+  const setSlot = (value: string) => setParams((prev) => {
+    const next = new URLSearchParams(prev);
+    if (value) next.set('slot', value); else next.delete('slot');
+    return next;
+  }, { replace: true });
   const [data, setData] = useState<{ total: number; rows: ParticipantRow[] } | null>(null);
   // Keep the search and the filter in the address, so Back, refresh and a shared link show the same list.
   useEffect(() => {
@@ -76,11 +91,11 @@ export default function Participants() {
     if (!event) return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      api(`/events/${event.id}/participants?q=${encodeURIComponent(q.trim())}&filter=${filter}${answerFilter}`, { signal: controller.signal })
+      api(`/events/${event.id}/participants?q=${encodeURIComponent(q.trim())}&filter=${filter}${answerFilter}${slot && `&slot=${slot}`}`, { signal: controller.signal })
         .then(setData).catch(() => {});
     }, 150);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [event, q, filter, answerFilter, reloadKey]);
+  }, [event, q, filter, answerFilter, slot, reloadKey]);
 
   /** A volunteer fixes a lunch choice: tapping the chip switches Veg and Non-veg. */
   const toggleLunch = async (r: ParticipantRow) => {
@@ -95,7 +110,7 @@ export default function Participants() {
   };
 
   // A new search or filter starts a new selection.
-  useEffect(() => setSelected(new Set()), [q, filter]);
+  useEffect(() => setSelected(new Set()), [q, filter, slot]);
 
   const remove = useCallback(async (body: object) => {
     if (!event) return;
@@ -124,12 +139,14 @@ export default function Participants() {
     if (next.has(id)) next.delete(id); else next.add(id);
     return next;
   });
-  const searching = Boolean(q.trim()) || filter !== 'all';
+  const searching = Boolean(q.trim()) || filter !== 'all' || Boolean(slot);
   const canEdit = event.status !== 'completed';
   const rows = data?.rows ?? [];
   // Columns that say the same thing on every row (one city, no sources) only cost width: hide them.
   const showArea = new Set(rows.map((r) => (r.location ?? '').trim().toLowerCase())).size > 1;
   const showSource = rows.some((r) => r.source);
+  // With a source column too, the area needs a wide screen. It stays searchable and in the export.
+  const areaClass = showSource ? 'hidden 2xl:table-cell' : '';
   const columns = 7 + (canEdit ? 1 : 0) + (showArea ? 1 : 0) + (showSource ? 1 : 0);
 
   return (
@@ -137,7 +154,9 @@ export default function Participants() {
       <PageHeader
         title="Participants"
         badge={data && <span className="rounded-full bg-stone-200/70 px-2 py-0.5 text-xs font-semibold text-niat-muted tabular-nums">{data.total.toLocaleString('en-IN')}</span>}
-        subtitle="Everyone registered for this event. Search by name, phone, school, team (“17”) or seat (“17B”)."
+        subtitle={event.autoRegistrations && !slot && canEdit
+          ? `Registered in this city and not attended yet. Those who booked ${formatDate(event.date)} come first.`
+          : 'Everyone registered for this event. Search by name, phone, school, team (“17”) or seat (“17B”).'}
         actions={<Link to={href('export')} className="btn-secondary h-9 px-3 text-sm">Export</Link>}
       />
 
@@ -160,6 +179,12 @@ export default function Participants() {
             </button>
           ))}
         </div>
+        {(event.autoRegistrations || slot) && (
+          <select aria-label="Slot booked" value={slot} onChange={(e) => setSlot(e.target.value)}
+            className="h-9 rounded-lg border border-niat-line bg-white px-2.5 text-[13px] font-medium text-niat-text">
+            {SLOTS.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+          </select>
+        )}
         {answerFilter && (
           <span className="inline-flex h-7 items-center gap-1.5 rounded-full bg-niat-cream pl-3 pr-1 text-[13px] font-semibold text-niat-maroon ring-1 ring-niat-gold/40">
             {grade && GRADE_LABEL[grade] ? GRADE_LABEL[grade] : STREAM_LABEL[stream!]}
@@ -174,7 +199,7 @@ export default function Participants() {
         {canEdit && searching && selected.size === 0 && data && data.total > 0 && (
           <ConfirmButton className="cursor-pointer text-[13px] font-semibold text-niat-maroon hover:underline"
             confirmText={`Remove everyone matching this search who hasn’t arrived (up to ${data.total}) from this event? People who arrived are kept.`}
-            onConfirm={() => remove({ matching: { q: q.trim(), filter } })}>
+            onConfirm={() => remove({ matching: { q: q.trim(), filter, ...(slot ? { slot } : {}) } })}>
             Remove matching…
           </ConfirmButton>
         )}
@@ -206,7 +231,7 @@ export default function Participants() {
       )}
 
       <div className="overflow-x-auto rounded-2xl border border-niat-line bg-white shadow-[var(--shadow-card)] lg:overflow-visible">
-        <table className="w-full text-left text-[13px]">
+        <table className={`w-full text-left text-[13px] ${showArea && showSource ? '[&_:is(td,th):not(:first-child)]:px-2' : ''}`}>
           {/* The header sticks under the toolbar while the list scrolls. */}
           <thead className="sticky top-[52px] z-10 text-xs font-semibold text-niat-muted">
             <tr className="[&>th]:border-b [&>th]:border-niat-line [&>th]:bg-niat-warm-white [&>th]:py-2.5 [&>th:first-child]:rounded-tl-2xl [&>th:last-child]:rounded-tr-2xl">
@@ -222,7 +247,7 @@ export default function Participants() {
               <th className="px-3">School / college</th>
               <th className="px-3">Class</th>
               <th className="px-3">Lunch</th>
-              {showArea && <th className="px-3">Area</th>}
+              {showArea && <th className={`px-3 ${areaClass}`}>Area</th>}
               {showSource && <th className="px-3">Source</th>}
               <th className="px-3">Seat</th>
               <th className="px-3 pr-4 text-right">Checked in</th>
@@ -242,14 +267,19 @@ export default function Participants() {
                 <td className="whitespace-nowrap px-3 py-1.5">
                   <span className="flex items-center gap-2.5">
                     <Avatar name={r.name} size="sm" />
-                    <span className="font-semibold text-niat-text">{r.name}</span>
+                    <span className="max-w-[10rem] truncate font-semibold text-niat-text" title={r.name}>{r.name}</span>
                     {r.registrationType === 'walk_in' && (
                       <span className="rounded-full bg-amber-100 px-1.5 py-px text-[11px] font-semibold text-amber-800">Walk-in</span>
+                    )}
+                    {r.bookedSlot && r.bookedSlot !== event.date && (
+                      <span className="rounded-full bg-stone-100 px-1.5 py-px text-[11px] font-semibold text-niat-muted" title={`Registered for ${formatDate(r.bookedSlot)}`}>
+                        {r.bookedSlot < event.date ? 'Earlier' : 'Later'}
+                      </span>
                     )}
                   </span>
                 </td>
                 <td className="whitespace-nowrap px-3 tabular-nums text-niat-muted">{formatPhone(r.phone)}</td>
-                <td className="max-w-[16rem] truncate px-3" title={r.schoolCollege}>{r.schoolCollege}</td>
+                <td className={`truncate px-3 ${showArea && showSource ? 'max-w-[10rem]' : 'max-w-[16rem]'}`} title={r.schoolCollege}>{r.schoolCollege}</td>
                 <td className="whitespace-nowrap px-3 text-niat-muted">
                   {r.grade ? classLabel(r as { grade: Grade; stream: Stream | null; studyDetail: string | null })
                     : r.className ?? <span className="text-niat-muted/40">—</span>}
@@ -264,8 +294,8 @@ export default function Participants() {
                     </button>
                   ) : <span className="text-niat-muted/40">—</span>}
                 </td>
-                {showArea && <td className="max-w-[10rem] truncate px-3 text-niat-muted" title={r.location ?? undefined}>{r.location ?? '—'}</td>}
-                {showSource && <td className="max-w-[10rem] truncate px-3 text-niat-muted">{r.source ?? '—'}</td>}
+                {showArea && <td className={`max-w-[7rem] truncate px-3 text-niat-muted ${areaClass}`} title={r.location ?? undefined}>{r.location ?? '—'}</td>}
+                {showSource && <td className="max-w-[7rem] truncate px-3 text-niat-muted" title={r.source ?? undefined}>{r.source ?? '—'}</td>}
                 <td className="whitespace-nowrap px-3">
                   {r.teamNumber
                     ? <span className="inline-flex items-center gap-1.5">

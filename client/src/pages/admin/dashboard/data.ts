@@ -51,7 +51,7 @@ export interface DashboardData {
   generatedAt: string;
   stats: {
     expected: number;
-    /** Imported before the event. */
+    /** Registered for this event before it, plus people from other dates who came. */
     registered: number;
     walkIns: number;
     total: number;
@@ -63,6 +63,12 @@ export interface DashboardData {
     arrivedLast15Min: number;
     lastArrivalAt: string | null;
     withoutSource: number;
+    /** Booked this date (or imported for it), and how many of them came. */
+    slotRegistered: number;
+    slotArrived: number;
+    /** On the list from other dates, and how many of them came. */
+    otherSlots: number;
+    otherSlotsArrived: number;
     /** Seats in open rooms. */
     capacity: number;
     seatsLeft: number;

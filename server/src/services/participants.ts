@@ -23,12 +23,14 @@ export interface RemoveResult {
  * Without includeArrived, only people who haven't arrived are removed. With it, seated people are removed
  * too and their seats become free again. This takes the same event lock as a check-in, so a seat is never
  * freed while someone is being seated in it. The person stays in the database for other events.
+ *
+ * `keepOut` also stops the event's automatic list (services/registrations.ts) from adding them again.
  */
 export async function removeRegistrations(
   eventId: number,
   where: string,
   params: unknown[],
-  options: { includeArrived: boolean; actor: string; reason: string; details?: object },
+  options: { includeArrived: boolean; actor: string; reason: string; details?: object; keepOut?: boolean },
 ): Promise<RemoveResult> {
   return withTransaction(async (client) => {
     const { rows: [event] } = await client.query('SELECT status FROM events WHERE id = $1 FOR UPDATE', [eventId]);
@@ -36,7 +38,7 @@ export async function removeRegistrations(
     if (event.status === 'completed') throw new AppError(409, 'EVENT_LOCKED', 'A completed event can no longer be changed.');
 
     const { rows: matched } = await client.query(
-      `SELECT ep.id, ep.seat_id, ep.status, p.name, p.phone, ep.source, t.team_number, ep.seat_label
+      `SELECT ep.id, ep.participant_id, ep.seat_id, ep.status, p.name, p.phone, ep.source, t.team_number, ep.seat_label
        FROM ${FROM} WHERE ${where}`,
       params,
     );
@@ -51,6 +53,12 @@ export async function removeRegistrations(
       [ids],
     );
     await client.query('DELETE FROM event_participants WHERE id = ANY($1::int[])', [ids]);
+    if (options.keepOut) {
+      await client.query(
+        `INSERT INTO event_removals (event_id, participant_id) SELECT $1, unnest($2::int[]) ON CONFLICT DO NOTHING`,
+        [eventId, targets.map((r) => r.participant_id)],
+      );
+    }
     await logAllocation(client, eventId, 'participants_removed', {
       reason: options.reason,
       count: targets.length,

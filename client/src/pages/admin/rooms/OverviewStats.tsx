@@ -6,7 +6,7 @@ export function OverviewStats({ stats }: { stats: RoomsOverview['stats'] }) {
   const arrivalsVsExpected = stats.arrivals - stats.expected;
   const tiles = [
     { label: 'Expected', value: stats.expected, hint: 'Planning estimate' },
-    { label: 'Registered', value: stats.participants, hint: stats.walkIns ? `${stats.registered} imported · ${stats.walkIns} walk-ins` : `${stats.registered} imported` },
+    { label: 'Registered', value: stats.participants, hint: stats.walkIns ? `${stats.registered} in advance · ${stats.walkIns} walk-ins` : 'In advance' },
     {
       label: 'Arrived',
       value: stats.arrivals,

@@ -15,7 +15,7 @@ const COLUMNS: { group: string; items: string[] }[] = [
   { group: 'Student', items: ['Name', 'Phone', 'School/College', 'Class', 'Stream', 'Lunch', 'Coming From'] },
   { group: 'Parent', items: ['Parent Name', 'Parent Phone'] },
   { group: 'Seating', items: ['Status', 'Room', 'Team', 'Seat', 'Check-in Time'] },
-  { group: 'Registration', items: ['Source', 'Registration Type'] },
+  { group: 'Registration', items: ['Source', 'Registration Type', 'Slot Booked'] },
 ];
 
 export default function Export() {

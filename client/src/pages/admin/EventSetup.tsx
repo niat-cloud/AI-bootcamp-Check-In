@@ -126,7 +126,7 @@ function Lifecycle({ event }: { event: EventInfo }) {
   ] : [
     { label: 'Create event', done: true },
     { label: 'Rooms & teams', done: event.status !== 'draft' },
-    { label: 'Import participants', done: event.status !== 'draft' },
+    { label: event.autoRegistrations ? 'Participants (automatic)' : 'Import participants', done: event.autoRegistrations || event.status !== 'draft' },
     { label: 'Activate', done: event.status !== 'draft' },
     { label: 'Check-in', done: event.status === 'completed' },
     { label: 'Complete', done: event.status === 'completed' },
@@ -251,6 +251,9 @@ function EventForm({ event, onSaved, onCancel }: { event: EventInfo | null; onSa
             <option value="">Choose a location…</option>
             {locations.map((l) => <option key={l.id} value={l.id}>{l.name}{l.city && l.city !== l.name ? ` · ${l.city}` : ''}</option>)}
           </select>
+          {!event && form.checkinEnabled && chosenLocation && (
+            <span className="mt-1 block text-xs text-emerald-800">Everyone registered in {chosenLocation.city || chosenLocation.name} is added automatically.</span>
+          )}
           {locations.length === 0 && <span className="mt-1 block text-xs text-niat-muted">No locations available. The super admin adds locations under Platform → Locations.</span>}
         </label>
         <label className="sm:col-span-2 lg:col-span-3">
@@ -504,7 +507,9 @@ function StatusActions({ event, onChanged }: { event: EventInfo; onChanged: () =
         <>
           <p className="mt-1 text-sm text-niat-muted">
             Activating creates all tables and seats from the rooms above and opens the student check-in link.
-            Team size and seat labels are fixed after that, but rooms and their capacity can still be added, raised or reduced at any time. Make sure participants are <Link className="text-niat-maroon underline" to={href('import')}>imported</Link> (more can be added later).
+            Team size and seat labels are fixed after that, but rooms and their capacity can still be added, raised or reduced at any time. {event.autoRegistrations
+              ? <>Participants come from the city’s <Link className="text-niat-maroon underline" to={href('import')}>registrations</Link> automatically.</>
+              : <>Make sure participants are <Link className="text-niat-maroon underline" to={href('import')}>imported</Link> (more can be added later).</>}
           </p>
           <div className="mt-4">
             <ConfirmButton className="btn-success" confirmText="Activate this event and open check-in?" onConfirm={() => run('activate')}>

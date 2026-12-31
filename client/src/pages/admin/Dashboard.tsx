@@ -118,7 +118,7 @@ export default function Dashboard() {
           </div>
           <ClassCard data={data} />
           <div ref={callListRef} className="scroll-mt-4">
-            <CallList eventId={event.id} sources={data.sources} source={callSource} onSourceChange={setCallSource} version={data.stats.arrived} />
+            <CallList eventId={event.id} sources={data.sources} source={callSource} onSourceChange={setCallSource} version={data.stats.arrived} otherSlots={data.stats.otherSlots > 0} />
           </div>
         </div>
       )}

@@ -15,6 +15,7 @@ import { importRouter } from './routes/import.js';
 import { platformRouter } from './routes/platform.js';
 import { projectsRouter } from './routes/projects.js';
 import { publicRouter } from './routes/public.js';
+import { eventRegistrationsRouter, registrationsRouter, registrationSyncRouter } from './routes/registrations.js';
 
 /**
  * One id per request (Vercel's own id when there is one), sent back in `x-request-id` and in error bodies,
@@ -69,11 +70,11 @@ const securityHeaders: RequestHandler = (_req, res, next) => {
   next();
 };
 
-// Request bodies: small everywhere, large only for the spreadsheet import (ARCH-ITEM-3.6).
+// Request bodies: small everywhere, large only for the spreadsheet import and the registrations sync (ARCH-ITEM-3.6).
 const smallJson = express.json({ limit: '100kb' });
 const largeJson = express.json({ limit: '10mb' });
 const jsonBody: RequestHandler = (req, res, next) =>
-  (/^\/api\/events\/\d+\/import$/.test(req.path) ? largeJson : smallJson)(req, res, next);
+  (/^\/api\/(events\/\d+\/import|registrations\/sync)$/.test(req.path) ? largeJson : smallJson)(req, res, next);
 
 export function createApp() {
   const app = express();
@@ -98,11 +99,16 @@ export function createApp() {
   // Admin sign-in, sign-up and account.
   app.use('/api/admin/auth', authRouter);
 
+  // Registrations coming in from the Google Sheet or the registration platform, by secret key.
+  app.use('/api/registrations', registrationSyncRouter);
+
   // Everything below needs a signed-in, approved admin.
+  app.use('/api/platform/registrations', requireAdminAuth, registrationsRouter);
   app.use('/api/platform', requireAdminAuth, platformRouter);
   // Every /api/events/:id route is limited to events in the admin's own locations.
   app.use('/api/events/:id', requireAdminAuth, requireEventAccess);
   app.use('/api/events/:id/gate', gateRouter);
+  app.use('/api/events/:id', eventRegistrationsRouter);
   app.use('/api/events/:id', importRouter);
   app.use('/api/events/:id', projectsRouter);
   app.use('/api/events/:id', adminRouter);

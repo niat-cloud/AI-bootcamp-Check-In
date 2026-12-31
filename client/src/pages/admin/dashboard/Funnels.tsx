@@ -28,7 +28,7 @@ export function SourcePerformance({ sources, withoutSource, onPick }: {
   return (
     <Card title="Source performance"
       subtitle={registered > 0
-        ? `${arrived.toLocaleString('en-IN')} of ${plural(registered, 'imported registration')} arrived · ${pct(arrived, registered)}% show-up`
+        ? `${arrived.toLocaleString('en-IN')} of ${plural(registered, 'registration')} for this event arrived · ${pct(arrived, registered)}% show-up`
         : 'Which channels bring people to the event'}
       actions={comparable.length >= 2 && (
         <dl className="flex flex-wrap gap-2 text-sm">
@@ -57,7 +57,7 @@ export function SourcePerformance({ sources, withoutSource, onPick }: {
       )}
       {withoutSource > 0 && (
         <p className="mt-4 rounded-xl bg-niat-warm-white px-4 py-3 text-sm text-niat-muted">
-          {plural(withoutSource, 'imported registration has', 'imported registrations have')} no source and {withoutSource === 1 ? 'shows' : 'show'} as “Not specified”.{' '}
+          {plural(withoutSource, 'registration has', 'registrations have')} no source and {withoutSource === 1 ? 'shows' : 'show'} as “Not specified”.{' '}
           <Link to={href('import')} className="font-semibold text-niat-maroon hover:underline">Re-import with a Source column</Link> to fill it in.
         </p>
       )}

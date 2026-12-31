@@ -169,6 +169,8 @@ export interface EventInfo {
   checkinEnabled: boolean;
   /** College events: 'roster' (college list + team lead adds teammates) or 'team_name' (halls + team name). */
   submissionMode: 'roster' | 'team_name';
+  /** The event lists its city's registrations by itself. */
+  autoRegistrations: boolean;
   participantCount?: number;
   checkedInCount?: number;
   locationId: number | null;
