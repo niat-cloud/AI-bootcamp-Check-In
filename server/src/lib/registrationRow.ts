@@ -63,7 +63,7 @@ export function parseSlot(raw: string): string | null {
 }
 
 /** People register up to three weeks ahead. Every row of the real sheet with only one possible date fits this. */
-const MAX_DAYS_AHEAD = 21;
+export const MAX_DAYS_AHEAD = 21;
 const daysBefore = (date: string, slot: string) => (Date.parse(slot) - Date.parse(date)) / 86_400_000;
 
 /**

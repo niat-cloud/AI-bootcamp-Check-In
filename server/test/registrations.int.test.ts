@@ -427,15 +427,59 @@ describe.skipIf(!url)('total registrations (database)', () => {
       }
       const d = await get('/insights?city=vijayawada');
       // The three people booked for a date without an event are registered, but neither came nor missed anything.
-      expect(d.totals).toMatchObject({ registered: 103, due: 60, came: 30, attended: 30, upcoming: 40, attendedOther: 0 });
+      expect(d.totals).toMatchObject({ registered: 103, due: 60, came: 30, missed: 30, attended: 30, upcoming: 40, attendedOther: 0 });
+      expect(d.sources[0].codes.map((c: any) => [c.extra, c.verdict, c.standsOut])).toEqual([[10, 'above', null], [-10, 'below', null]]);
+      expect(d.cities[0].weeks).toHaveLength(12);
       expect(d.sources[0].codes.map((c: any) => [c.code, c.due, c.came, c.expected])).toEqual([['GOOD01', 30, 25, 15], ['POOR01', 30, 5, 15]]);
       expect(d.lead).toEqual([{ bucket: 0, due: 20, came: 10 }, { bucket: 1, due: 20, came: 5 }, { bucket: 2, due: 20, came: 15 }]);
-      expect(d.upcoming).toEqual([expect.objectContaining({ city: 'vijayawada', date: day(7), booked: 40, early: 40, event: null, estimate: { events: 3, likely: 20, low: 10, high: 30 } })]);
       expect(d.events.map((e: any) => [e.booked, e.bookedCame, e.walkIns])).toEqual([[20, 15, 0], [20, 5, 0], [20, 10, 0]]);
       // The list behind "missed" holds exactly the people the dashboard counts.
       expect((await get('/people?city=vijayawada&status=missed')).total).toBe(30);
       // One caller's own numbers are still measured against everyone at the same events.
       expect((await get('/insights?city=vijayawada&code=GOOD01')).sources[0]).toMatchObject({ due: 30, came: 25, expected: 15 });
+
+      // ---- What needs deciding ----
+      const decide = async (tok = token, query = '?city=vijayawada') => get(`/decisions${query}`, tok);
+      const about = (page: any, kind: string) => page.decisions.find((x: any) => x.kind === kind && x.city === 'vijayawada');
+      let page = await decide();
+      expect(page.dates).toEqual([expect.objectContaining({ date: day(7), daysLeft: 7, eventId: null, booked: 40, seats: 0, forecast: null, ifStopped: 20 })]);
+      expect(about(page, 'no_event')).toMatchObject({ who: 'management', urgency: 'now', numbers: { booked: 40, usual: 20 } });
+      expect(page.summary.showUp).toEqual({ events: 3, booked: 60, came: 30 });
+
+      // An event for that date, and one nobody has booked yet. A room that is switched off has no seats to offer.
+      const events = [await createEvent('Vij soon', day(7), id), await createEvent('Vij empty', day(6), id)];
+      for (const [name, capacity] of [['Hall', 100], ['Closed', 50]]) await call(token, 'POST', `/events/${events[0].id}/rooms`, { name, capacity });
+      await db(`UPDATE rooms SET is_active = false WHERE name = 'Closed' AND event_id = $1`, [events[0].id]);
+      page = await decide();
+      expect(page.dates.map((x: any) => [x.date, x.eventId, x.booked, x.seats])).toEqual([[day(6), events[1].id, 0, 0], [day(7), events[0].id, 40, 100]]);
+      expect(page.dates[1].forecast).toMatchObject({ events: 3, ratio: 0.5 });
+      expect(about(page, 'no_event')).toBeUndefined();
+
+      // Everyone counted on a decision is in the list it opens.
+      const reminded = about(page, 'remind');
+      expect(reminded).toMatchObject({ date: day(7), numbers: { people: 40 } });
+      expect((await get(`/people?city=vijayawada&status=remind&slot=${day(7)}`)).total).toBe(40);
+
+      // Seven people booked a date that had no event; one has booked again since and is no longer waiting.
+      await send([...booked(6, 7, -3, 2), coded('V6 0', phone(6, 0), 'Vijayawada', slot(day(7)), 'GOOD01', { at: `${day(-1)}T10:00:00+05:30` })]);
+      expect(about(await decide(), 'unserved')).toMatchObject({ date: day(-3), eventId: events[1].id, urgency: 'now', numbers: { people: 6 } });
+      expect((await get(`/people?city=vijayawada&status=unserved&slot=${day(-3)}`)).total).toBe(6);
+
+      // Another city's admin sees none of it.
+      const theirs = await decide(gunturAdmin, '');
+      expect(theirs.cities.every((c: any) => c.city === 'guntur')).toBe(true);
+      expect([...theirs.dates, ...theirs.decisions].every((x: any) => x.city === null || x.city === 'guntur')).toBe(true);
+      expect(theirs.decisions.some((x: any) => x.kind === 'name_codes')).toBe(false);
+    });
+
+    it('says where attendees come from, only from places it recognises and never for a handful of people', async () => {
+      const [ev] = await db(`INSERT INTO events (name, event_date, status, expected_students, location_id, slug) VALUES ('Hyd areas', '2026-09-13', 'completed', 50, $1, 'hyd-areas') RETURNING id`, [hydId]);
+      const places = [...Array(12).fill('kukatapally'), ...Array(9).fill('Tarnaka'), ...Array(3).fill('Hyderabad'), '12-3 behind the temple'];
+      await db(`WITH p AS (INSERT INTO participants (name, phone, school_college, location) SELECT 'Area ' || i, '94000' || lpad(i::text, 5, '0'), 'X', place FROM unnest($2::text[]) WITH ORDINALITY AS u (place, i) RETURNING id)
+        INSERT INTO event_participants (event_id, participant_id, registration_type, status) SELECT $1, id, 'walk_in', 'checked_in' FROM p`, [ev.id, places]);
+      const { areas } = await get('/insights?city=hyderabad&slot=2026-09-13');
+      expect(areas).toEqual([{ city: 'hyderabad', label: 'Hyderabad', attended: 25, known: 21, outside: 0,
+        zones: [{ zone: 'Kukatpally & Miyapur', people: 12, areas: [{ area: 'Kukatpally', people: 12 }] }] }]);
     });
   });
 });

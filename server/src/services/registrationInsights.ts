@@ -1,8 +1,10 @@
 import { pool } from '../db/pool.js';
+import { areaOf, OUTSIDE, zonesOf } from '../lib/areas.js';
 import { cityLabel, cityState, locationCity, type CityBook } from '../lib/cities.js';
 import { groupColleges } from '../lib/colleges.js';
 import { AppError } from '../lib/errors.js';
-import { cameBefore, CODE, loadCityBook, people } from './registrations.js';
+import { edge, standsOut, verdict } from '../lib/metrics.js';
+import { ATTENDED, cameBefore, CODE, loadCityBook, people } from './registrations.js';
 
 /**
  * The numbers behind the Registrations page: how many registered and how many of them came, by city, source,
@@ -23,7 +25,7 @@ export function citiesFor(scope: Scope, f: Filters, book: CityBook): string[] | 
 }
 
 /** Every location with the city its events belong to, as two lists for `unnest`. */
-async function locationCities(): Promise<[ids: number[], cities: string[]]> {
+export async function locationCities(): Promise<[ids: number[], cities: string[]]> {
   const { rows } = await pool.query<{ id: number; name: string; city: string }>('SELECT id, name, city FROM locations ORDER BY id');
   return [rows.map((l) => l.id), rows.map((l) => locationCity(l) ?? '')];
 }
@@ -35,8 +37,8 @@ function locationsFor(scope: Scope, cities: string[] | null, [ids, cityOf]: [num
 }
 
 const isDate = (v: string | undefined): v is string => /^\d{4}-\d{2}-\d{2}$/.test(v ?? '');
-const TZ = /^[A-Za-z_]+(\/[A-Za-z_]+)*$/.test(process.env.EVENT_TIMEZONE ?? '') ? process.env.EVENT_TIMEZONE! : 'Asia/Kolkata';
-const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date());
+export const TZ = /^[A-Za-z_]+(\/[A-Za-z_]+)*$/.test(process.env.EVENT_TIMEZONE ?? '') ? process.env.EVENT_TIMEZONE! : 'Asia/Kolkata';
+export const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date());
 
 /** Adds "source is…" and "invite code is…" to a query, given the SQL for each. */
 export function creditConditions(f: Filters, params: unknown[], source: string, code: string): string[] {
@@ -70,20 +72,29 @@ const heldSql = (ids: string, cityList: string) => `SELECT DISTINCT loc.city, e.
   WHERE e.checkin_enabled AND EXISTS (SELECT 1 FROM event_participants h WHERE h.event_id = e.id AND h.status = 'checked_in')`;
 
 /**
- * registered: people. due: their date has passed and there was an event. came: attended, of those.
- * attended: everyone who attended. upcoming: their date is still ahead.
- * expected: how many of `due` would come at each event's average rate, which makes callers comparable
- * whichever cities and events their students were booked for.
+ * registered: people, by their latest booking. due: their date has passed and there was an event. came: on that
+ * date, of those; the show-up rate is came ÷ due, everywhere. missed: due, and never came. attended: came to any
+ * event (with a date chosen, to that one). upcoming: their date is still ahead.
  */
-interface Count { registered: number; due: number; came: number; attended: number; upcoming: number }
+interface Count { registered: number; due: number; came: number; missed: number; attended: number; upcoming: number }
+/**
+ * expected: how many of `due` would come at each event's average rate, which makes callers comparable whichever
+ * cities and events their students were booked for. late*: the same for the later half of the events.
+ */
 interface Row extends Count {
-  g: number; ever: number; again: number; expected: number | null; on_slot: number; early: number;
-  city: string | null; source: string | null; code: string | null; college: string | null; day: string | null; lead: number | null; next: string | null;
+  g: number; ever: number; again: number; expected: number | null; variance: number | null;
+  late_due: number; late_came: number; late_expected: number | null; late_variance: number | null;
+  city: string | null; source: string | null; code: string | null; college: string | null; day: string | null; lead: number | null;
 }
 
 /** GROUPING() sets a bit for every column a row adds up; `only('city')` is the value of the rows per city. */
-const COLUMNS = ['city', 'source', 'code', 'college', 'day', 'lead', 'next'] as const;
+const COLUMNS = ['city', 'source', 'code', 'college', 'day', 'lead'] as const;
 const only = (...keep: (typeof COLUMNS)[number][]) => COLUMNS.reduce((bits, c, i) => (keep.includes(c) ? bits : bits | (1 << (COLUMNS.length - 1 - i))), 0);
+
+/** The last weeks up to today, as the Monday each starts on. */
+const WEEKS = 12;
+const addDays = (iso: string, days: number) => new Date(Date.parse(`${iso}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+const monday = (iso: string) => addDays(iso, -((new Date(`${iso}T00:00:00Z`).getUTCDay() + 6) % 7));
 
 export async function registrationInsights(scope: Scope, f: Filters) {
   const [book, locations] = await Promise.all([loadCityBook(), locationCities()]);
@@ -93,7 +104,7 @@ export async function registrationInsights(scope: Scope, f: Filters) {
   const params: unknown[] = [cities, date, today(), ...locations];
   const credit = creditConditions(f, params, 'source', 'code');
 
-  const [groups, names, events, unregistered] = await Promise.all([
+  const [groups, names, events, unregistered, places] = await Promise.all([
     pool.query<Row>(
       `WITH came AS MATERIALIZED (
          SELECT p.phone, array_agg(e.event_date) AS dates
@@ -117,21 +128,23 @@ export async function registrationInsights(scope: Scope, f: Filters) {
          FROM people LEFT JOIN came ON came.phone = people.phone
          LEFT JOIN held ON held.city = people.city AND held.event_date = people.slot_date
        ), rates AS (
-         SELECT city, slot_date, avg(attended::int) AS rate FROM everyone WHERE due GROUP BY city, slot_date
+         SELECT city, slot_date, avg(on_slot::int) AS rate FROM everyone WHERE due GROUP BY city, slot_date
+       ), halves AS (
+         SELECT percentile_disc(0.5) WITHIN GROUP (ORDER BY slot_date) AS middle FROM everyone WHERE due
        ), x AS (
-         SELECT everyone.*, rates.rate,
-           CASE WHEN NOT due OR everyone.slot_date < day THEN NULL WHEN everyone.slot_date - day <= 2 THEN 0 WHEN everyone.slot_date - day <= 7 THEN 1 WHEN day IS NOT NULL THEN 2 END AS lead,
-           CASE WHEN upcoming THEN everyone.slot_date END AS next
-         FROM everyone LEFT JOIN rates ON due AND rates.city = everyone.city AND rates.slot_date = everyone.slot_date
+         SELECT everyone.*, rates.rate, COALESCE(due AND everyone.slot_date > halves.middle, false) AS late,
+           CASE WHEN NOT due OR everyone.slot_date < day THEN NULL WHEN everyone.slot_date - day <= 2 THEN 0 WHEN everyone.slot_date - day <= 7 THEN 1 WHEN day IS NOT NULL THEN 2 END AS lead
+         FROM everyone CROSS JOIN halves LEFT JOIN rates ON due AND rates.city = everyone.city AND rates.slot_date = everyone.slot_date
          ${credit.length ? `WHERE ${credit.join(' AND ')}` : ''}
        )
        SELECT GROUPING(${COLUMNS.join(', ')})::int AS g, ${COLUMNS.join(', ')}, COUNT(*)::int AS registered,
-         COUNT(*) FILTER (WHERE due)::int AS due, COUNT(*) FILTER (WHERE due AND attended)::int AS came,
+         COUNT(*) FILTER (WHERE due)::int AS due, COUNT(*) FILTER (WHERE due AND on_slot)::int AS came, COUNT(*) FILTER (WHERE due AND NOT attended)::int AS missed,
          COUNT(*) FILTER (WHERE attended)::int AS attended, COUNT(*) FILTER (WHERE upcoming AND NOT attended)::int AS upcoming,
          COUNT(*) FILTER (WHERE due AND ever)::int AS ever, COUNT(*) FILTER (WHERE again)::int AS again,
-         COUNT(*) FILTER (WHERE on_slot)::int AS on_slot, COUNT(*) FILTER (WHERE slot_date - day > 7)::int AS early,
-         round(SUM(rate) FILTER (WHERE due), 1)::float AS expected
-       FROM x GROUP BY GROUPING SETS ((), (city), (source), (source, code), (college), (day), (lead), (city, next))`, params),
+         round(SUM(rate) FILTER (WHERE due), 1)::float AS expected, (SUM(rate * (1 - rate)) FILTER (WHERE due))::float AS variance,
+         COUNT(*) FILTER (WHERE late)::int AS late_due, COUNT(*) FILTER (WHERE late AND on_slot)::int AS late_came,
+         (SUM(rate) FILTER (WHERE late))::float AS late_expected, (SUM(rate * (1 - rate)) FILTER (WHERE late))::float AS late_variance
+       FROM x GROUP BY GROUPING SETS ((), (city), (source), (source, code), (college), (city, day), (lead))`, params),
     pool.query<{ code: string; name: string | null }>('SELECT code, person_name AS name FROM invite_codes'),
     eventResults(locationIds, locations, cities, date, f),
     // Attended, but no registration under that number.
@@ -140,57 +153,101 @@ export async function registrationInsights(scope: Scope, f: Filters) {
        FROM event_participants ep JOIN participants p ON p.id = ep.participant_id JOIN events e ON e.id = ep.event_id
        WHERE ep.status = 'checked_in' AND ($1::int[] IS NULL OR e.location_id = ANY($1::int[])) AND ($2::date IS NULL OR e.event_date = $2::date)
          AND NOT EXISTS (SELECT 1 FROM registrations r WHERE r.phone = p.phone)`, [locationIds, date]),
+    f.slot === 'none' ? [] : attendeeAreas(locationIds, locations, date, f),
   ]);
 
   const per = (...columns: (typeof COLUMNS)[number][]) => groups.rows.filter((r) => r.g === only(...columns))
     .sort((a, b) => b.registered - a.registered || b.attended - a.attended);
-  const count = ({ registered, due, came, attended, upcoming }: Count): Count => ({ registered, due, came, attended, upcoming });
+  const count = ({ registered, due, came, missed, attended, upcoming }: Count): Count => ({ registered, due, came, missed, attended, upcoming });
+  /** With how it compares: extra = came more (or less) than the same people would at each event's average. */
+  const credited = (r: Row) => {
+    const all = { due: r.due, came: r.came, expected: r.expected ?? 0, variance: r.variance ?? 0 };
+    const late = { due: r.late_due, came: r.late_came, expected: r.late_expected ?? 0, variance: r.late_variance ?? 0 };
+    return { ...count(r), expected: all.expected, extra: Math.round(edge(all)), verdict: verdict(all), standsOut: standsOut(all, late) };
+  };
   const [total] = per();
   const nameOf = new Map(names.rows.map((n) => [n.code, n.name]));
   const codes = per('source', 'code');
   const colleges = groupColleges(per('college').map((r) => ({ college: r.college ?? '', count: count(r) })));
+  const byDay = per('city', 'day').filter((r) => r.day);
+  const weeks = Array.from({ length: WEEKS }, (_, i) => addDays(monday(today()), 7 * (i + 1 - WEEKS)));
+  const days = new Map<string, number>();
+  for (const r of byDay) days.set(r.day!, (days.get(r.day!) ?? 0) + r.registered);
 
   return {
+    today: today(),
     totals: {
-      ...(total ? count(total) : { registered: 0, due: 0, came: 0, attended: 0, upcoming: 0 }),
-      // Of those who were due on the chosen date: came, but to another one.
+      ...(total ? count(total) : { registered: 0, due: 0, came: 0, missed: 0, attended: 0, upcoming: 0 }),
+      // Of those who were due (on the chosen date): came, but to another one.
       attendedOther: total ? total.ever - total.came : 0,
       again: total?.again ?? 0,
       unregistered: unregistered?.rows[0].n ?? null,
     },
-    cities: per('city').map((r) => ({ city: r.city!, label: cityLabel(r.city!), state: cityState(r.city!, book), ...count(r) })),
+    /** The Mondays that `cities[].weeks` count registrations from. The last week isn't over. */
+    weeks,
+    cities: per('city').map((r) => ({
+      city: r.city!, label: cityLabel(r.city!), state: cityState(r.city!, book), ...count(r),
+      weeks: weeks.map((w) => byDay.filter((d) => d.city === r.city && monday(d.day!) === w).reduce((n, d) => n + d.registered, 0)),
+    })),
     sources: per('source').map((s) => ({
-      source: s.source ?? NO_SOURCE, ...count(s), expected: s.expected ?? 0,
-      codes: codes.filter((c) => c.source === s.source && c.code).map((c) => ({ code: c.code!, name: nameOf.get(c.code!) ?? null, ...count(c), expected: c.expected ?? 0 })),
+      source: s.source ?? NO_SOURCE, ...credited(s),
+      codes: codes.filter((c) => c.source === s.source && c.code).map((c) => ({ code: c.code!, name: nameOf.get(c.code!) ?? null, ...credited(c) })),
+      /** The source's registrations without an invite code. */
+      uncoded: codes.filter((c) => c.source === s.source && !c.code).map(credited)[0] ?? null,
     })),
     colleges: { total: colleges.length, rows: colleges.slice(0, 50) },
     /** People by the day they registered, oldest first. A few old rows have no time and are left out. */
-    days: per('day').filter((r) => r.day).map((r) => ({ day: r.day!, registered: r.registered })).sort((a, b) => a.day.localeCompare(b.day)),
-    /** Show-up on the date itself by how long before it they registered: 0 = up to 2 days, 1 = 3 to 7, 2 = more. */
-    lead: per('lead').filter((r) => r.lead !== null).map((r) => ({ bucket: r.lead!, due: r.due, came: r.on_slot })).sort((a, b) => a.bucket - b.bucket),
-    upcoming: f.source || f.code || f.slot ? [] : per('city', 'next').filter((r) => r.next)
-      .map((r) => comingUp(r.city!, r.next!, r.registered, r.early, events)).sort((a, b) => a.date.localeCompare(b.date) || b.booked - a.booked),
-    events: events.map(({ cityKey: _c, ...e }) => e),
+    days: [...days].map(([day, registered]) => ({ day, registered })).sort((a, b) => a.day.localeCompare(b.day)),
+    /** Show-up by how long before the date they registered: 0 = up to 2 days, 1 = 3 to 7, 2 = more. */
+    lead: per('lead').filter((r) => r.lead !== null).map((r) => ({ bucket: r.lead!, due: r.due, came: r.came })).sort((a, b) => a.bucket - b.bucket),
+    areas: places,
+    events,
   };
 }
 
-/** What a coming date may bring: today's bookings at the turnout of the city's last events, best and worst. */
-function comingUp(city: string, date: string, booked: number, early: number, events: EventResult[]) {
-  const past = events.filter((e) => e.cityKey === city && e.date < today() && e.booked >= 20 && e.attended).slice(0, 6);
-  const turnout = past.map((e) => e.attended / e.booked);
-  const sum = (pick: (e: EventResult) => number) => past.reduce((n, e) => n + pick(e), 0);
-  return {
-    city, label: cityLabel(city), date, booked, early, event: events.find((e) => e.cityKey === city && e.date === date)?.id ?? null,
-    // Fewer than three events say too little.
-    estimate: past.length < 3 ? null : {
-      events: past.length, likely: Math.round(booked * (sum((e) => e.attended) / sum((e) => e.booked))),
-      low: Math.round(booked * Math.min(...turnout)), high: Math.round(booked * Math.max(...turnout)),
-    },
-  };
+/** Fewer attendees than this from one place are not listed: it says little, and could point to a person. */
+const MIN_FROM_AREA = 10;
+
+/**
+ * Which part of the city attendees come from, by what they said at check-in. Only attendees: the registration
+ * form stopped asking for an area after October 2026, and a show-up rate mixing the two answers would be wrong,
+ * because nearly everyone who came has an area and hardly anyone who didn't.
+ */
+async function attendeeAreas(locationIds: number[] | null, locations: [number[], string[]], date: string | null, f: Filters) {
+  const params: unknown[] = [locationIds, date, ...locations];
+  const credit = creditConditions(f, params, CREDIT_SOURCE, CREDIT_CODE);
+  const { rows } = await pool.query<{ city: string; text: string | null; n: number }>(
+    `SELECT loc.city, lower(btrim(p.location)) AS text, COUNT(DISTINCT p.id)::int AS n
+     FROM event_participants ep JOIN participants p ON p.id = ep.participant_id JOIN events e ON e.id = ep.event_id
+     JOIN unnest($3::int[], $4::text[]) AS loc (id, city) ON loc.id = e.location_id ${credit.length ? CREDIT : ''}
+     WHERE ep.status = 'checked_in' AND ($1::int[] IS NULL OR e.location_id = ANY($1::int[])) AND ($2::date IS NULL OR e.event_date = $2::date)
+       ${credit.map((c) => `AND ${c}`).join(' ')}
+     GROUP BY 1, 2`, params);
+  return [...new Set(rows.map((r) => r.city))].filter((city) => zonesOf(city).length).map((city) => {
+    const zones = new Map<string, { people: number; areas: Map<string, number> }>();
+    let [attended, known] = [0, 0];
+    for (const r of rows.filter((x) => x.city === city)) {
+      attended += r.n;
+      const at = areaOf(r.text, city);
+      if (!at) continue;
+      known += r.n;
+      const zone = zones.get(at.zone) ?? { people: 0, areas: new Map<string, number>() };
+      zone.people += r.n;
+      zone.areas.set(at.area, (zone.areas.get(at.area) ?? 0) + r.n);
+      zones.set(at.zone, zone);
+    }
+    const largest = <T extends { people: number }>(list: T[]) => list.filter((x) => x.people >= MIN_FROM_AREA).sort((a, b) => b.people - a.people);
+    return {
+      city, label: cityLabel(city), attended, known, outside: zones.get(OUTSIDE)?.people ?? 0,
+      zones: largest([...zones].filter(([zone]) => zone !== OUTSIDE).map(([zone, z]) => ({ zone, people: z.people, areas: largest([...z.areas].map(([area, people]) => ({ area, people }))) }))),
+    };
+  }).filter((c) => c.attended).sort((a, b) => b.attended - a.attended);
 }
 
 interface EventResult {
-  id: number; name: string; date: string; status: string; held: boolean; location: string | null; cityKey: string | null;
+  id: number; name: string; date: string; status: string; held: boolean; location: string | null; city: string | null;
+  /** Seats in the rooms that are switched on. */
+  seats: number;
   booked: number; bookedCame: number; otherCame: number; cameAgain: number; walkIns: number; attended: number;
 }
 
@@ -204,7 +261,8 @@ async function eventResults(locationIds: number[] | null, locations: [number[], 
   const [events, bookings] = await Promise.all([
     pool.query<Omit<EventResult, 'booked'>>(
       `SELECT e.id, e.name, e.event_date AS date, e.status, l.name AS location,
-         EXISTS (SELECT 1 FROM event_participants h WHERE h.event_id = e.id AND h.status = 'checked_in') AS held, loc.city AS "cityKey",
+         EXISTS (SELECT 1 FROM event_participants h WHERE h.event_id = e.id AND h.status = 'checked_in') AS held, loc.city,
+         (SELECT COALESCE(SUM(rm.capacity), 0)::int FROM rooms rm WHERE rm.event_id = e.id AND rm.is_active) AS seats,
          COUNT(*) FILTER (WHERE how = 'booked')::int AS "bookedCame", COUNT(*) FILTER (WHERE how = 'other')::int AS "otherCame",
          COUNT(*) FILTER (WHERE how = 'again')::int AS "cameAgain", COUNT(*) FILTER (WHERE how = 'walk_in')::int AS "walkIns", COUNT(how)::int AS attended
        FROM events e LEFT JOIN locations l ON l.id = e.location_id
@@ -222,7 +280,7 @@ async function eventResults(locationIds: number[] | null, locations: [number[], 
        GROUP BY r.city, r.slot_date`, bookingParams),
   ]);
   const booked = new Map(bookings.rows.map((b) => [`${b.city}|${b.date}`, b.n]));
-  return events.rows.map((e) => ({ ...e, booked: booked.get(`${e.cityKey}|${e.date}`) ?? 0 }))
+  return events.rows.map((e) => ({ ...e, booked: booked.get(`${e.city}|${e.date}`) ?? 0 }))
     .filter((e) => e.booked || e.attended || !(f.source || f.code));
 }
 
@@ -256,6 +314,28 @@ export async function listAttendees(scope: Scope, f: ListQuery, limit: number | 
   };
 }
 
+/** Booked a coming date more than a week ahead (r): the least likely to come, so the first to remind. */
+export const toRemind = (r: string, todayParam: string) =>
+  `(${r}.slot_date >= ${todayParam}::date AND ${r}.slot_date - (${r}.registered_at AT TIME ZONE '${TZ}')::date > 7)`;
+/** Their date (r) passed without an event on record, and they have booked no other date since. */
+export const unserved = (r: string, todayParam: string, held: string) =>
+  `(${r}.slot_date < ${todayParam}::date AND (${r}.city, ${r}.slot_date) NOT IN (${held})
+    AND NOT EXISTS (SELECT 1 FROM registrations later WHERE later.phone = ${r}.phone AND later.slot_date > ${r}.slot_date))`;
+
+/** What the next decisions rest on: when each date's bookings were made, whom to remind, and whose date had no event. */
+export async function bookingFacts(cities: string[] | null, unservedSince: string) {
+  const params = [cities, today(), ...await locationCities()];
+  const inScope = 'r.city IS NOT NULL AND r.slot_date IS NOT NULL AND ($1::text[] IS NULL OR r.city = ANY($1::text[]))';
+  const { rows: curve } = await pool.query<{ city: string; date: string; ahead: number | null; n: number; remind: number }>(
+    `SELECT r.city, r.slot_date AS date, r.slot_date - (r.registered_at AT TIME ZONE '${TZ}')::date AS ahead, COUNT(*)::int AS n,
+       COUNT(*) FILTER (WHERE ${toRemind('r', '$2')})::int AS remind
+     FROM registrations r WHERE ${inScope} GROUP BY 1, 2, 3`, params.slice(0, 2));
+  const { rows: without } = await pool.query<{ city: string; date: string; people: number }>(
+    `SELECT r.city, r.slot_date AS date, COUNT(*)::int AS people FROM registrations r
+     WHERE ${inScope} AND r.slot_date >= $5::date AND NOT ${ATTENDED} AND ${unserved('r', '$2', heldSql('$3', '$4'))} GROUP BY 1, 2`, [...params, unservedSince]);
+  return { curve, unserved: without };
+}
+
 /** Everyone who registered, one line per person and city. */
 export interface ListQuery extends Filters { status?: string; q?: string }
 
@@ -276,6 +356,12 @@ export async function listRegistrations(scope: Scope, v: ListQuery, limit: numbe
     params.push(today(), ...await locationCities());
     const k = params.length;
     conds.push(`NOT attended AND slot_date < $${k - 2}::date AND (city, slot_date) IN (${heldSql(`$${k - 1}`, `$${k}`)})`);
+  }
+  if (v.status === 'remind') { params.push(today()); conds.push(toRemind('x', `$${params.length}`)); }
+  if (v.status === 'unserved') {
+    params.push(today(), ...await locationCities());
+    const k = params.length;
+    conds.push(`NOT attended AND ${unserved('x', `$${k - 2}`, heldSql(`$${k - 1}`, `$${k}`))}`);
   }
   for (const word of (v.q ?? '').toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5)) {
     // A source only from its start: "asha" must not find everyone who came through "cba-tasha".

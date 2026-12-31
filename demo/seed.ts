@@ -10,12 +10,14 @@ import { migrate } from '../server/src/db/migrate.js';
 import { normalizePhone } from '../server/src/lib/phone.js';
 import { generateTeamsAndSeats } from '../server/src/services/teams.js';
 import { assignSeatTx } from '../server/src/services/seating.js';
+import { seedRegistrations } from './registrations.js';
 
 const CHECKED_IN = 0;
 
 export async function seedDemo(sheetPath: string) {
   try {
     await seedEvent(sheetPath);
+    await seedRegistrations();
   } finally {
     await pool.end();
   }
