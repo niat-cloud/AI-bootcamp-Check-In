@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { edge, forecast, pace, roomRatio, standsOut, verdict, type PastDate } from '../src/lib/metrics.js';
+import { edge, forecast, pace, roomRatio, verdict, type PastDate } from '../src/lib/metrics.js';
 
 /** An event's bookings by days ahead: 10 a day over the last ten days, unless given. */
 const past = (attended: number, ahead = Array(10).fill(10) as number[]): PastDate => ({ attended, ahead, booked: ahead.reduce((a, b) => a + b, 0) });
@@ -19,14 +19,6 @@ describe('comparing sources and callers', () => {
     expect(verdict(r(100, 15, 0.3))).toBe('below');
     // Everyone at the event came: no luck involved, and no difference either.
     expect(verdict({ due: 30, came: 30, expected: 30, variance: 0 })).toBe('unclear');
-  });
-
-  it('only singles someone out with enough people, a large gap, and the same direction early and late', () => {
-    expect(standsOut(r(200, 90, 0.3), r(100, 45, 0.3))).toBe('above');
-    expect(standsOut(r(200, 30, 0.3), r(100, 15, 0.3))).toBe('below');
-    expect(standsOut(r(99, 60, 0.3), r(50, 30, 0.3))).toBeNull(); // too few
-    expect(standsOut(r(200, 75, 0.3), r(100, 38, 0.3))).toBeNull(); // could be luck
-    expect(standsOut(r(200, 30, 0.3), r(100, 31, 0.3))).toBeNull(); // was behind, has caught up
   });
 });
 

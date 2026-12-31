@@ -1,6 +1,6 @@
 /**
- * What the numbers on the Registrations page mean, and when they are enough to act on. Every threshold lives
- * here, so the page, the decisions and the tests can't disagree. Pure: numbers in, numbers out.
+ * What the numbers on the Registrations page mean, and when there are enough of them to say something. Every threshold lives
+ * here, so the page and the tests can't disagree. Pure: numbers in, numbers out.
  *
  * Turnout  = booked a date and came that day ÷ booked it. The page calls it "show-up"; it has no other meaning.
  * Ratio    = everyone in the room ÷ booked. Used only to forecast, and never shown as a show-up rate.
@@ -39,17 +39,6 @@ export function verdict(r: Result): Verdict {
   if (r.due < MIN_TO_COMPARE) return 'too_few';
   const z = edgeZ(r);
   return z > 2 ? 'above' : z < -2 ? 'below' : 'unclear';
-}
-
-/**
- * Strong enough to change who gets students to call. With some thirty sources and callers side by side, one or two
- * pass the test above by luck, so this asks for more people, a larger gap, and the same direction early and late.
- */
-export function standsOut(all: Result, late: Result): 'above' | 'below' | null {
-  if (all.due < 100 || Math.abs(edgeZ(all)) < 3) return null;
-  const early = edge(all) - edge(late);
-  const side = Math.sign(edge(all));
-  return Math.sign(early) === side && Math.sign(edge(late)) === side ? (side > 0 ? 'above' : 'below') : null;
 }
 
 // ---- Forecasting an event ----

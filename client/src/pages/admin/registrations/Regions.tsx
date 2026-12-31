@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { Card, Empty, Segmented } from '../dashboard/ui';
 import { CAME, Daily, Key, Line, Spark, SplitBar, splitKey, UNKNOWN } from './charts';
 import { n, pct, shortDate, showUp, useNumbers, type City, type Count, type Filters, type Insights } from './data';
-import { moreClass, pickClass, Sections } from './parts';
+import { moreClass, pickClass, RankList, Sections } from './parts';
 
 const sum = (list: number[]) => list.reduce((a, b) => a + b, 0);
 const add = <T extends Count>(list: T[]): Count => ({
@@ -80,7 +80,7 @@ function States({ data, filters }: { data: Insights; filters: Filters }) {
 }
 
 /** Weekly registrations side by side on one scale, or day by day once a single city is chosen. */
-function Trend({ data }: { data: Insights }) {
+export function Trend({ data }: { data: Insights }) {
   const [span, setSpan] = useState<'30' | '90'>('30');
   const weekly = addWeeks(data.cities);
   const [late, early] = [sum(weekly.slice(-5, -1)), sum(weekly.slice(-9, -5))];
@@ -117,7 +117,7 @@ function Trend({ data }: { data: Insights }) {
 }
 
 /** Where a city's attendees come from. The share nobody can place comes first, because it is large. */
-function Areas({ area: a }: { area: Insights['areas'][number] }) {
+export function Areas({ area: a, top }: { area: Insights['areas'][number]; /** Only the largest zones, without their areas. */ top?: number }) {
   const placed = a.known - a.outside;
   const [first] = a.zones;
   const max = Math.max(1, ...a.zones.map((z) => z.people));
@@ -130,17 +130,17 @@ function Areas({ area: a }: { area: Insights['areas'][number] }) {
       </div>
       {!a.zones.length ? <div className="mt-4"><Empty>Too few people from any one part of the city to say.</Empty></div> : (
         <ol className="mt-5 space-y-4">
-          {a.zones.map((z) => (
+          {a.zones.slice(0, top).map((z) => (
             <li key={z.zone}>
               <div className="flex items-baseline justify-between gap-3 text-sm"><span className="font-semibold text-niat-text">{z.zone}</span>
                 <span className="shrink-0 tabular-nums text-niat-muted"><b className="font-bold text-niat-text">{n(z.people)}</b> · {pct(z.people, placed)}</span></div>
               <div className={`mt-1 h-2 rounded-r ${CAME}`} style={{ width: `max(4px, ${(z.people / max) * 100}%)` }} />
-              {z.areas.length > 0 && <p className="mt-1 text-xs text-niat-muted">{z.areas.slice(0, 5).map((x) => `${x.area} ${n(x.people)}`).join(' · ')}</p>}
+              {!top && z.areas.length > 0 && <p className="mt-1 text-xs text-niat-muted">{z.areas.slice(0, 5).map((x) => `${x.area} ${n(x.people)}`).join(' · ')}</p>}
             </li>
           ))}
         </ol>
       )}
-      <p className="mt-auto pt-5 text-xs text-niat-muted">{a.outside > 0 && `${n(a.outside)} more came from outside the city. `}This shows who came, not where demand is: the registration form doesn’t ask for an area. Places with fewer than 10 people are left out.</p>
+      <p className="mt-auto pt-5 text-xs text-niat-muted">{a.outside > 0 && `${n(a.outside)} more came from outside the city. `}{top !== undefined && a.zones.length > top && `${a.zones.length - top} smaller zones are under Regions. `}This shows who came, not where demand is: the registration form doesn’t ask for an area. Places with fewer than 10 people are left out.</p>
     </Card>
   );
 }
@@ -150,23 +150,13 @@ const TOP = 10;
 function Colleges({ data, day }: { data: Insights; day: boolean }) {
   const [all, setAll] = useState(false);
   const { rows, total } = data.colleges;
-  const max = Math.max(1, ...rows.map((r) => r.registered));
   return (
     <Card title={rows.length ? `${rows[0].name} brings the most people` : 'Schools and colleges'} subtitle="Schools and colleges by registrations. Different spellings of one college are counted together.">
       {!rows.length ? <Empty>No college names match these filters.</Empty> : (
         <>
           <Key items={splitKey(day)} />
-          <ol className="mt-4 grid gap-x-10 gap-y-3.5 lg:grid-cols-2">
-            {(all ? rows : rows.slice(0, TOP)).map((r) => (
-              <li key={r.name}>
-                <div className="flex items-baseline justify-between gap-3 text-sm">
-                  <span className="min-w-0 truncate font-semibold text-niat-text" title={r.spellings > 1 ? `${r.name}, typed in ${r.spellings} ways` : r.name}>{r.name}</span>
-                  <span className="shrink-0 tabular-nums text-niat-muted">{n(r.registered)}<span className="hidden sm:inline"> registered</span><b className="ml-3 inline-block min-w-11 text-right font-bold text-niat-text">{showUp(r)}</b></span>
-                </div>
-                <div className="mt-1.5"><SplitBar count={r} max={max} day={day} /></div>
-              </li>
-            ))}
-          </ol>
+          <RankList day={day} className="mt-4 grid gap-x-10 gap-y-3.5 lg:grid-cols-2" rows={(all ? rows : rows.slice(0, TOP)).map((r) => ({
+            key: r.name, name: <span className="truncate">{r.name}</span>, title: r.spellings > 1 ? `${r.name}, typed in ${r.spellings} ways` : r.name, count: r }))} />
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-sm text-niat-muted">
             <span>{n(total)} {total === 1 ? 'college' : 'colleges'} in all. Bold is the show-up rate.</span>
             {rows.length > TOP && <button type="button" className={moreClass} aria-expanded={all} onClick={() => setAll(!all)}>{all ? `Show the top ${TOP}` : `Show the top ${rows.length}`}</button>}

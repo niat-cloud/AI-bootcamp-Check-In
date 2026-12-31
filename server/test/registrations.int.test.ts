@@ -428,7 +428,7 @@ describe.skipIf(!url)('total registrations (database)', () => {
       const d = await get('/insights?city=vijayawada');
       // The three people booked for a date without an event are registered, but neither came nor missed anything.
       expect(d.totals).toMatchObject({ registered: 103, due: 60, came: 30, missed: 30, attended: 30, upcoming: 40, attendedOther: 0 });
-      expect(d.sources[0].codes.map((c: any) => [c.extra, c.verdict, c.standsOut])).toEqual([[10, 'above', null], [-10, 'below', null]]);
+      expect(d.sources[0].codes.map((c: any) => [c.extra, c.verdict])).toEqual([[10, 'above'], [-10, 'below']]);
       expect(d.cities[0].weeks).toHaveLength(12);
       expect(d.sources[0].codes.map((c: any) => [c.code, c.due, c.came, c.expected])).toEqual([['GOOD01', 30, 25, 15], ['POOR01', 30, 5, 15]]);
       expect(d.lead).toEqual([{ bucket: 0, due: 20, came: 10 }, { bucket: 1, due: 20, came: 5 }, { bucket: 2, due: 20, came: 15 }]);
@@ -438,38 +438,37 @@ describe.skipIf(!url)('total registrations (database)', () => {
       // One caller's own numbers are still measured against everyone at the same events.
       expect((await get('/insights?city=vijayawada&code=GOOD01')).sources[0]).toMatchObject({ due: 30, came: 25, expected: 15 });
 
-      // ---- What needs deciding ----
-      const decide = async (tok = token, query = '?city=vijayawada') => get(`/decisions${query}`, tok);
-      const about = (page: any, kind: string) => page.decisions.find((x: any) => x.kind === kind && x.city === 'vijayawada');
-      let page = await decide();
+      // ---- The dashboard: the dates ahead ----
+      const dashboard = async (tok = token, query = '?city=vijayawada') => get(`/dashboard${query}`, tok);
+      let page = await dashboard();
       expect(page.dates).toEqual([expect.objectContaining({ date: day(7), daysLeft: 7, eventId: null, booked: 40, seats: 0, forecast: null, ifStopped: 20 })]);
-      expect(about(page, 'no_event')).toMatchObject({ who: 'management', urgency: 'now', numbers: { booked: 40, usual: 20 } });
-      expect(page.summary.showUp).toEqual({ events: 3, booked: 60, came: 30 });
+      expect(page.showUp).toEqual({ events: 3, booked: 60, came: 30 });
 
       // An event for that date, and one nobody has booked yet. A room that is switched off has no seats to offer.
       const events = [await createEvent('Vij soon', day(7), id), await createEvent('Vij empty', day(6), id)];
       for (const [name, capacity] of [['Hall', 100], ['Closed', 50]]) await call(token, 'POST', `/events/${events[0].id}/rooms`, { name, capacity });
       await db(`UPDATE rooms SET is_active = false WHERE name = 'Closed' AND event_id = $1`, [events[0].id]);
-      page = await decide();
+      page = await dashboard();
       expect(page.dates.map((x: any) => [x.date, x.eventId, x.booked, x.seats])).toEqual([[day(6), events[1].id, 0, 0], [day(7), events[0].id, 40, 100]]);
       expect(page.dates[1].forecast).toMatchObject({ events: 3, ratio: 0.5 });
-      expect(about(page, 'no_event')).toBeUndefined();
 
-      // Everyone counted on a decision is in the list it opens.
-      const reminded = about(page, 'remind');
-      expect(reminded).toMatchObject({ date: day(7), numbers: { people: 40 } });
+      // Everyone counted here is in the list it opens.
+      expect(page.dates[1].remind).toBe(40);
       expect((await get(`/people?city=vijayawada&status=remind&slot=${day(7)}`)).total).toBe(40);
 
       // Seven people booked a date that had no event; one has booked again since and is no longer waiting.
       await send([...booked(6, 7, -3, 2), coded('V6 0', phone(6, 0), 'Vijayawada', slot(day(7)), 'GOOD01', { at: `${day(-1)}T10:00:00+05:30` })]);
-      expect(about(await decide(), 'unserved')).toMatchObject({ date: day(-3), eventId: events[1].id, urgency: 'now', numbers: { people: 6 } });
+      expect((await dashboard()).unserved).toEqual([{ city: 'vijayawada', label: 'Vijayawada', date: day(-3), people: 6 }]);
       expect((await get(`/people?city=vijayawada&status=unserved&slot=${day(-3)}`)).total).toBe(6);
 
+      // With a source, caller or date chosen only some of the bookings are counted, so nothing is said about the dates ahead.
+      const one = await dashboard(token, '?city=vijayawada&code=GOOD01');
+      expect([one.dates, one.unserved, one.cities.length]).toEqual([null, [], 1]);
+
       // Another city's admin sees none of it.
-      const theirs = await decide(gunturAdmin, '');
+      const theirs = await dashboard(gunturAdmin, '');
       expect(theirs.cities.every((c: any) => c.city === 'guntur')).toBe(true);
-      expect([...theirs.dates, ...theirs.decisions].every((x: any) => x.city === null || x.city === 'guntur')).toBe(true);
-      expect(theirs.decisions.some((x: any) => x.kind === 'name_codes')).toBe(false);
+      expect([...theirs.dates, ...theirs.unserved, ...theirs.events].every((x: any) => x.city === 'guntur')).toBe(true);
     });
 
     it('says where attendees come from, only from places it recognises and never for a handful of people', async () => {

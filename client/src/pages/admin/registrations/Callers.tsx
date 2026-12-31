@@ -23,7 +23,7 @@ const SORTS: { value: Sort; label: string }[] = [{ value: 'registered', label: '
 const sorted = <T extends Credited>(rows: T[], by: Sort): T[] => [...rows].sort((a, b) =>
   (by === 'extra' ? Number(a.verdict === 'too_few') - Number(b.verdict === 'too_few') : 0) || b[by] - a[by] || b.registered - a.registered);
 const signed = (v: number) => (v > 0 ? `+${n(v)}` : v < 0 ? `−${n(-v)}` : '0');
-const VERDICT: Record<Credited['verdict'], { text: string; tone: string }> = {
+export const VERDICT: Record<Credited['verdict'], { text: string; tone: string }> = {
   above: { text: 'More than usual', tone: 'font-semibold text-emerald-800' }, below: { text: 'Fewer than usual', tone: 'font-semibold text-niat-maroon' },
   unclear: { text: 'About usual', tone: 'text-niat-muted' }, too_few: { text: 'Too early to tell', tone: 'text-niat-muted' },
 };

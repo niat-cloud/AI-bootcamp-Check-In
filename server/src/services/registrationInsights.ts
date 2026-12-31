@@ -3,7 +3,7 @@ import { areaOf, OUTSIDE, zonesOf } from '../lib/areas.js';
 import { cityLabel, cityState, locationCity, type CityBook } from '../lib/cities.js';
 import { groupColleges } from '../lib/colleges.js';
 import { AppError } from '../lib/errors.js';
-import { edge, standsOut, verdict } from '../lib/metrics.js';
+import { edge, verdict } from '../lib/metrics.js';
 import { ATTENDED, cameBefore, CODE, loadCityBook, people } from './registrations.js';
 
 /**
@@ -79,11 +79,10 @@ const heldSql = (ids: string, cityList: string) => `SELECT DISTINCT loc.city, e.
 interface Count { registered: number; due: number; came: number; missed: number; attended: number; upcoming: number }
 /**
  * expected: how many of `due` would come at each event's average rate, which makes callers comparable whichever
- * cities and events their students were booked for. late*: the same for the later half of the events.
+ * cities and events their students were booked for.
  */
 interface Row extends Count {
   g: number; ever: number; again: number; expected: number | null; variance: number | null;
-  late_due: number; late_came: number; late_expected: number | null; late_variance: number | null;
   city: string | null; source: string | null; code: string | null; college: string | null; day: string | null; lead: number | null;
 }
 
@@ -129,21 +128,17 @@ export async function registrationInsights(scope: Scope, f: Filters) {
          LEFT JOIN held ON held.city = people.city AND held.event_date = people.slot_date
        ), rates AS (
          SELECT city, slot_date, avg(on_slot::int) AS rate FROM everyone WHERE due GROUP BY city, slot_date
-       ), halves AS (
-         SELECT percentile_disc(0.5) WITHIN GROUP (ORDER BY slot_date) AS middle FROM everyone WHERE due
        ), x AS (
-         SELECT everyone.*, rates.rate, COALESCE(due AND everyone.slot_date > halves.middle, false) AS late,
+         SELECT everyone.*, rates.rate,
            CASE WHEN NOT due OR everyone.slot_date < day THEN NULL WHEN everyone.slot_date - day <= 2 THEN 0 WHEN everyone.slot_date - day <= 7 THEN 1 WHEN day IS NOT NULL THEN 2 END AS lead
-         FROM everyone CROSS JOIN halves LEFT JOIN rates ON due AND rates.city = everyone.city AND rates.slot_date = everyone.slot_date
+         FROM everyone LEFT JOIN rates ON due AND rates.city = everyone.city AND rates.slot_date = everyone.slot_date
          ${credit.length ? `WHERE ${credit.join(' AND ')}` : ''}
        )
        SELECT GROUPING(${COLUMNS.join(', ')})::int AS g, ${COLUMNS.join(', ')}, COUNT(*)::int AS registered,
          COUNT(*) FILTER (WHERE due)::int AS due, COUNT(*) FILTER (WHERE due AND on_slot)::int AS came, COUNT(*) FILTER (WHERE due AND NOT attended)::int AS missed,
          COUNT(*) FILTER (WHERE attended)::int AS attended, COUNT(*) FILTER (WHERE upcoming AND NOT attended)::int AS upcoming,
          COUNT(*) FILTER (WHERE due AND ever)::int AS ever, COUNT(*) FILTER (WHERE again)::int AS again,
-         round(SUM(rate) FILTER (WHERE due), 1)::float AS expected, (SUM(rate * (1 - rate)) FILTER (WHERE due))::float AS variance,
-         COUNT(*) FILTER (WHERE late)::int AS late_due, COUNT(*) FILTER (WHERE late AND on_slot)::int AS late_came,
-         (SUM(rate) FILTER (WHERE late))::float AS late_expected, (SUM(rate * (1 - rate)) FILTER (WHERE late))::float AS late_variance
+         round(SUM(rate) FILTER (WHERE due), 1)::float AS expected, (SUM(rate * (1 - rate)) FILTER (WHERE due))::float AS variance
        FROM x GROUP BY GROUPING SETS ((), (city), (source), (source, code), (college), (city, day), (lead))`, params),
     pool.query<{ code: string; name: string | null }>('SELECT code, person_name AS name FROM invite_codes'),
     eventResults(locationIds, locations, cities, date, f),
@@ -162,8 +157,7 @@ export async function registrationInsights(scope: Scope, f: Filters) {
   /** With how it compares: extra = came more (or less) than the same people would at each event's average. */
   const credited = (r: Row) => {
     const all = { due: r.due, came: r.came, expected: r.expected ?? 0, variance: r.variance ?? 0 };
-    const late = { due: r.late_due, came: r.late_came, expected: r.late_expected ?? 0, variance: r.late_variance ?? 0 };
-    return { ...count(r), expected: all.expected, extra: Math.round(edge(all)), verdict: verdict(all), standsOut: standsOut(all, late) };
+    return { ...count(r), expected: all.expected, extra: Math.round(edge(all)), verdict: verdict(all) };
   };
   const [total] = per();
   const nameOf = new Map(names.rows.map((n) => [n.code, n.name]));
@@ -322,7 +316,7 @@ export const unserved = (r: string, todayParam: string, held: string) =>
   `(${r}.slot_date < ${todayParam}::date AND (${r}.city, ${r}.slot_date) NOT IN (${held})
     AND NOT EXISTS (SELECT 1 FROM registrations later WHERE later.phone = ${r}.phone AND later.slot_date > ${r}.slot_date))`;
 
-/** What the next decisions rest on: when each date's bookings were made, whom to remind, and whose date had no event. */
+/** What the dates ahead rest on: when each date's bookings were made, whom to remind, and whose date had no event. */
 export async function bookingFacts(cities: string[] | null, unservedSince: string) {
   const params = [cities, today(), ...await locationCities()];
   const inScope = 'r.city IS NOT NULL AND r.slot_date IS NOT NULL AND ($1::text[] IS NULL OR r.city = ANY($1::text[]))';

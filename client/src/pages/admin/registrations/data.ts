@@ -55,25 +55,19 @@ export interface DateAhead {
   pace: { recent: number; usual: number } | null;
   ifStopped: number | null;
 }
-export interface Decision {
-  id: string;
-  kind: 'fill' | 'overflow' | 'small' | 'no_seats' | 'no_event' | 'remind' | 'unserved' | 'credit_up' | 'credit_down' | 'name_codes';
-  urgency: 'now' | 'this_week' | 'later'; who: 'owner' | 'management';
-  city: string | null; label: string | null; date: string | null; daysLeft: number | null; eventId: number | null;
-  source: string | null; code: string | null; name: string | null;
-  numbers: Partial<Record<string, number>>;
-}
 interface ShowUp { events: number; booked: number; came: number }
-export interface Decisions {
-  today: string;
-  decisions: Decision[];
-  dates: DateAhead[];
-  summary: { registered: number; attended: number; again: number; week: number; weekBefore: number; showUp: ShowUp; showUpBefore: ShowUp };
-  weeks: string[];
+/** The dashboard: the same numbers, with the dates ahead and how this week and the last events compare. */
+export interface DashboardData extends Insights {
   cities: (City & { lastEvent: string | null })[];
+  /** Null while a date, source or caller is chosen: the dates ahead are about everyone booked for them. */
+  dates: DateAhead[] | null;
+  /** Dates that passed without an event on record, and how many of their people are still waiting for one. */
+  unserved: { city: string; label: string; date: string; people: number }[];
+  week: number; weekBefore: number;
+  showUp: ShowUp; showUpBefore: ShowUp;
 }
 
-export type View = 'decide' | 'regions' | 'callers' | 'events' | 'people' | 'attendees';
+export type View = 'dashboard' | 'regions' | 'callers' | 'events' | 'people' | 'attendees';
 const VIEWS: View[] = ['regions', 'callers', 'events', 'people', 'attendees'];
 export type Status = '' | 'attended' | 'not_attended' | 'missed' | 'remind' | 'unserved';
 export type AttendeeKind = '' | 'returning' | 'walk_in';
@@ -111,17 +105,20 @@ export function useFilters() {
     return next;
   }, { replace });
   const filters = Object.fromEntries(KEYS.map((k) => [k, get(k)])) as Record<(typeof KEYS)[number], string>;
-  const queryOf = (keys: readonly (typeof KEYS)[number][]) => new URLSearchParams(keys.flatMap((k) => (filters[k] ? [[k, filters[k]]] : []))).toString();
   return {
     ...filters, set,
-    view: VIEWS.find((v) => v === get('view')) ?? 'decide' as View,
+    view: VIEWS.find((v) => v === get('view')) ?? 'dashboard' as View,
     status: get('status') as Status | AttendeeKind,
     q: get('q'),
     active: KEYS.some((k) => get(k)),
     /** For the server: only what is set. */
-    query: queryOf(KEYS),
-    /** Decisions are about places and dates ahead: only the state or city narrows them. */
-    placeQuery: queryOf(['state', 'city']),
+    query: new URLSearchParams(KEYS.flatMap((k) => (filters[k] ? [[k, filters[k]]] : []))).toString(),
+    /** The address of another view with the same filters, and any changes to them. */
+    to: (view: View, changes: Partial<Record<Key, string>> = {}) => {
+      const next = new URLSearchParams();
+      for (const [key, value] of Object.entries({ ...filters, ...changes, view })) if (value) next.set(key, value);
+      return `/admin/registrations?${next}`;
+    },
   };
 }
 export type Filters = ReturnType<typeof useFilters>;

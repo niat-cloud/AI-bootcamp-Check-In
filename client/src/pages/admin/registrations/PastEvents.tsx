@@ -12,13 +12,13 @@ export default function PastEvents({ filters }: { filters: Filters }) {
   const everyone = !filters.source && !filters.code;
   return (
     <Sections ready={data !== null} loading={loading} error={error}>
-      {() => [<Rooms data={data!} everyone={everyone} />, data!.lead.length > 1 && <Lead rows={data!.lead} />]}
+      {() => [<Rooms data={data!} everyone={everyone} day={Boolean(filters.slot)} />, data!.lead.length > 1 && <Lead rows={data!.lead} />]}
     </Sections>
   );
 }
 
-function Rooms({ data, everyone }: { data: Insights; everyone: boolean }) {
-  // The coming dates are under "Decide now".
+export function Rooms({ data, everyone, day, table = true }: { data: Insights; everyone: boolean; /** One date is chosen. */ day: boolean; table?: boolean }) {
+  // The dates ahead are on the dashboard.
   const events = data.events.filter((e) => e.date < data.today || e.attended);
   const recent = events.filter((e) => e.held && e.seats).slice(0, 4);
   const [filled, seats] = [recent.reduce((s, e) => s + e.attended, 0), recent.reduce((s, e) => s + e.seats, 0)];
@@ -26,12 +26,12 @@ function Rooms({ data, everyone }: { data: Insights; everyone: boolean }) {
     ['Came again', 'Attended an earlier event and came back without registering for this date'], ['Walk-ins', 'First time here, and no registration under their number'], ['Attended', 'Everyone in the room'],
     ...(everyone ? [['Seats filled', 'Attended, of the seats in the rooms that were switched on'] as [string, string]] : [])];
   return (
-    <Card title={everyone && recent.length ? (recent.length > 1 ? `The last ${recent.length} events filled ${pct(filled, seats)} of their seats` : `The last event filled ${pct(filled, seats)} of its seats`) : 'Who was in the room'}
+    <Card title={everyone && recent.length ? (recent.length > 1 ? `The last ${recent.length} events filled ${pct(filled, seats)} of their seats` : `${day ? 'This' : 'The last'} event filled ${pct(filled, seats)} of its seats`) : 'Who was in the room'}
       subtitle="Everyone who attended each event, and how they got there">
       {!events.length ? <Empty>No past check-in event matches these filters.</Empty> : (
         <>
           {events.some((e) => e.attended) && <><div className="mb-6"><Key items={[...roomKey, ...(everyone ? [['Seats', 'bg-niat-text !h-0.5'] as [string, string]] : [])]} /></div><RoomChart events={events} seats={everyone} /></>}
-          <div className="-mx-5 mt-5 max-h-[30rem] overflow-auto border-t border-niat-line">
+          {table && <div className="-mx-5 mt-5 max-h-[30rem] overflow-auto border-t border-niat-line">
             <table className="w-full min-w-[50rem] text-left text-sm">
               <thead className="sticky top-0 z-10 bg-niat-warm-white text-xs text-niat-muted">
                 <tr>
@@ -59,7 +59,7 @@ function Rooms({ data, everyone }: { data: Insights; everyone: boolean }) {
                 ))}
               </tbody>
             </table>
-          </div>
+          </div>}
         </>
       )}
     </Card>
@@ -69,7 +69,7 @@ function Rooms({ data, everyone }: { data: Insights; everyone: boolean }) {
 const LEAD = ['Up to 2 days before', '3 to 7 days before', 'More than a week before'];
 
 /** Whether people who register late come more often than those who register early. */
-function Lead({ rows }: { rows: Insights['lead'] }) {
+export function Lead({ rows }: { rows: Insights['lead'] }) {
   const rate = (r: { due: number; came: number }) => r.came / r.due;
   const [first, last] = [rows[0], rows[rows.length - 1]];
   const gap = Math.round((rate(first) - rate(last)) * 100);

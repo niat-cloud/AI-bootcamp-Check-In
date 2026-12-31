@@ -10,8 +10,8 @@ import { FIELDS, mapHeadings, type RawRegistration } from '../lib/registrationRo
 import {
   assignCity, citiesOf, eventListStatus, ingest, registrationsOverview, setEventList,
 } from '../services/registrations.js';
-import { decisionsPage } from '../services/decisions.js';
 import { listAttendees, listRegistrations, nameInviteCode, registrationInsights, type Scope } from '../services/registrationInsights.js';
+import { registrationsDashboard } from '../services/registrationsDashboard.js';
 
 // ---- Receiving: the Google Sheet's script, or the registration platform itself ----
 
@@ -84,15 +84,14 @@ registrationsRouter.get('/', async (req, res) => {
   res.json({ ...await registrationsOverview((await scopeOf(req)).cities), configured: (process.env.REGISTRATION_SYNC_KEY?.trim().length ?? 0) >= 24 });
 });
 
-/** The dashboard: registered and attended by city, source, invite code, college and event. */
+/** Registered and attended by city, source, invite code, college and event. */
 registrationsRouter.get('/insights', async (req, res) => {
   res.json(await registrationInsights(await scopeOf(req), listQuery(req)));
 });
 
-/** What needs deciding now: the dates ahead with a forecast, and what each of them needs. */
-registrationsRouter.get('/decisions', async (req, res) => {
-  const { state, city } = listQuery(req);
-  res.json(await decisionsPage(await scopeOf(req), { state, city }, isSuper(adminOf(req))));
+/** The dashboard: the same numbers, with the dates ahead and how this week compares. */
+registrationsRouter.get('/dashboard', async (req, res) => {
+  res.json(await registrationsDashboard(await scopeOf(req), listQuery(req)));
 });
 
 registrationsRouter.get('/attendees', async (req, res) => {

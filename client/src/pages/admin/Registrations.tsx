@@ -6,7 +6,7 @@ import { Card } from './dashboard/ui';
 import { EmptyState, Icons } from './kit';
 import { n, NO_SOURCE, sourceLabel, useFilters, type Filters, type Overview, type View } from './registrations/data';
 import Callers from './registrations/Callers';
-import DecideNow from './registrations/DecideNow';
+import Dashboard from './registrations/Dashboard';
 import { Attendees, People } from './registrations/Lists';
 import PastEvents from './registrations/PastEvents';
 import Regions from './registrations/Regions';
@@ -25,9 +25,9 @@ const SILENT_MS = 30 * 60_000;
 /** On a phone the tabs scroll sideways: bring the open one into sight. */
 const showTab = (tab: HTMLButtonElement | null) => tab?.scrollIntoView({ block: 'nearest', inline: 'center' });
 
-/** One question per view, then the lists behind them. */
+/** Everything on one page, then a view for each part of it in full, then the lists behind them. */
 const VIEWS: { value: View; label: string; list?: boolean }[] = [
-  { value: 'decide', label: 'Decide now' }, { value: 'regions', label: 'Regions' }, { value: 'callers', label: 'Who brings people' }, { value: 'events', label: 'Past events' },
+  { value: 'dashboard', label: 'Dashboard' }, { value: 'regions', label: 'Regions' }, { value: 'callers', label: 'Who brings people' }, { value: 'events', label: 'Past events' },
   { value: 'people', label: 'Registered people', list: true }, { value: 'attendees', label: 'Attendees', list: true },
 ];
 
@@ -52,7 +52,7 @@ export default function Registrations() {
   return (
     <div className="pb-12">
       <PageHeader title="Registrations"
-        subtitle="What needs a decision, where people come from, who brings them, and who came."
+        subtitle="Who registered, who came, who brought them, and how full the next event will be."
         badge={overview && <SyncPill overview={overview} />} />
 
       {error && <p role="alert" className="mb-4 rounded-xl bg-niat-pink px-4 py-3 text-sm font-medium text-niat-maroon-dark">{error}</p>}
@@ -71,7 +71,7 @@ export default function Registrations() {
             {VIEWS.map((v, i) => [
               v.list && !VIEWS[i - 1].list && <span key="divider" className="mx-3 my-2.5 w-px shrink-0 bg-niat-line" aria-hidden="true" />,
               <button key={v.value} type="button" ref={filters.view === v.value ? showTab : undefined} aria-current={filters.view === v.value ? 'page' : undefined}
-                onClick={() => filters.set({ view: v.value === 'decide' ? '' : v.value, status: '', q: '' }, false)}
+                onClick={() => filters.set({ view: v.value === 'dashboard' ? '' : v.value, status: '', q: '' }, false)}
                 className={`cursor-pointer whitespace-nowrap border-b-2 px-3 py-2.5 text-sm font-semibold transition-colors ${
                   filters.view === v.value ? 'border-niat-maroon text-niat-maroon' : 'border-transparent text-niat-muted hover:text-niat-text'}`}>{v.label}</button>
             ])}
@@ -79,14 +79,14 @@ export default function Registrations() {
           <FilterBar overview={overview} filters={filters} />
           {filters.view === 'people' ? <People key={filters.status} filters={filters} /> : filters.view === 'attendees' ? <Attendees filters={filters} />
             : filters.view === 'regions' ? <Regions filters={filters} /> : filters.view === 'events' ? <PastEvents filters={filters} />
-              : filters.view === 'callers' ? <Callers filters={filters} canName={isSuper} onNamed={load} /> : <DecideNow filters={filters} />}
+              : filters.view === 'callers' ? <Callers filters={filters} canName={isSuper} onNamed={load} /> : <Dashboard filters={filters} />}
         </div>
       )}
     </div>
   );
 }
 
-/** One row of filters for every view. Decisions are about places and dates ahead, so there only the city narrows them. */
+/** One row of filters for every view. */
 function FilterBar({ overview, filters }: { overview: Overview; filters: Filters }) {
   const states = [...new Set(overview.cities.map((c) => c.state))].sort();
   const cities = overview.cities.filter((c) => (filters.city ? c.city === filters.city : !filters.state || c.state === filters.state));
@@ -94,8 +94,6 @@ function FilterBar({ overview, filters }: { overview: Overview; filters: Filters
   const sources = overview.sources.map((s) => ({ ...s, key: s.source ?? NO_SOURCE }));
   const codes = sources.filter((s) => !filters.source || s.key === filters.source).flatMap((s) => s.codes)
     .sort((a, b) => Number(!a.name) - Number(!b.name) || (a.name ?? a.code).localeCompare(b.name ?? b.code));
-  const placeOnly = filters.view === 'decide';
-  const kept = placeOnly && Boolean(filters.slot || filters.source || filters.code);
   const box = (on: boolean) => `max-w-full rounded-lg border bg-white px-2.5 py-1.5 text-sm ${on ? 'border-niat-maroon/50 font-semibold text-niat-maroon' : 'border-niat-line text-niat-text'}`;
   return (
     <div role="group" aria-label="Filters" className="grid grid-cols-2 items-center gap-2 sm:flex sm:flex-wrap">
@@ -113,7 +111,7 @@ function FilterBar({ overview, filters }: { overview: Overview; filters: Filters
           </optgroup>
         ))}
       </select>
-      {!placeOnly && <><select aria-label="Event date" className={box(Boolean(filters.slot))} value={filters.slot} onChange={(e) => filters.set({ slot: e.target.value })}>
+      <select aria-label="Event date" className={box(Boolean(filters.slot))} value={filters.slot} onChange={(e) => filters.set({ slot: e.target.value })}>
         <option value="">All dates</option>
         {slots.map((s) => <option key={s ?? 'none'} value={s ?? 'none'}>{s ? formatDate(s) : 'No slot chosen'}</option>)}
       </select>
@@ -126,8 +124,7 @@ function FilterBar({ overview, filters }: { overview: Overview; filters: Filters
           <option value="">All invite codes</option>
           {codes.map((c) => <option key={c.code} value={c.code}>{c.name ? `${c.name} (${c.code})` : c.code}</option>)}
         </select>
-      )}</>}
-      {kept && <span className="col-span-2 text-xs text-niat-muted">The date, source and code you chose apply to the other views.</span>}
+      )}
       {filters.active && (
         <button type="button" className="cursor-pointer px-2 py-1.5 text-sm font-semibold text-niat-maroon hover:underline"
           onClick={() => filters.set({ state: '', city: '', slot: '', source: '', code: '' })}>Clear filters</button>

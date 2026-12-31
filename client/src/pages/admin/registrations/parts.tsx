@@ -1,12 +1,30 @@
 import type { CSSProperties, ReactNode } from 'react';
-import type { DateAhead } from './data';
-import { about, n } from './data';
+import { SplitBar } from './charts';
+import { about, n, showUp, type Count, type DateAhead } from './data';
 
 /** Small pieces shared by the Registrations views. */
 
 /** A link that filters the page in place. */
 export const pickClass = 'cursor-pointer truncate text-left font-semibold text-niat-text underline decoration-niat-line underline-offset-4 hover:text-niat-maroon hover:decoration-niat-maroon';
 export const moreClass = 'cursor-pointer self-start py-2 text-[13px] font-semibold text-niat-maroon hover:underline';
+
+/** Groups of people, largest first: a name, how many registered, the show-up rate, and a bar of what became of them. */
+export function RankList({ rows, day, className = 'space-y-3.5' }: { rows: { key: string; name: ReactNode; title?: string; note?: ReactNode; count: Count }[]; day: boolean; className?: string }) {
+  const max = Math.max(1, ...rows.map((r) => r.count.registered));
+  return (
+    <ol className={className}>
+      {rows.map((r) => (
+        <li key={r.key} className="min-w-0">
+          <div className="flex items-baseline justify-between gap-3 text-sm">
+            <span className="flex min-w-0 items-baseline gap-2 font-semibold text-niat-text" title={r.title}><span className="flex min-w-0">{r.name}</span>{r.note}</span>
+            <span className="shrink-0 tabular-nums text-niat-muted">{n(r.count.registered)}<span className="hidden sm:inline"> registered</span><b className="ml-3 inline-block min-w-11 text-right font-bold text-niat-text">{showUp(r.count)}</b></span>
+          </div>
+          <div className="mt-1.5"><SplitBar count={r.count} max={max} day={day} /></div>
+        </li>
+      ))}
+    </ol>
+  );
+}
 
 export type Tone = 'act' | 'soon' | 'good' | 'quiet';
 const TONES: Record<Tone, string> = {
