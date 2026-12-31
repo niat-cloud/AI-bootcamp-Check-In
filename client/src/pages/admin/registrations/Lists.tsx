@@ -20,13 +20,20 @@ const InvitedBy = ({ code, name }: { code: string | null; name: string | null })
   ? <span title={name ? code : undefined}>{name ?? code}</span> : <>—</>);
 const time = (iso: string) => new Date(iso).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true }).toUpperCase();
 
+const STATUSES: { value: Status; label: string }[] = [
+  { value: '', label: 'Everyone' }, { value: 'remind', label: 'To remind: booked over a week ahead' }, { value: 'unserved', label: 'Their date had no event' },
+  { value: 'missed', label: 'Missed their date' }, { value: 'not_attended', label: 'Not attended' }, { value: 'attended', label: 'Attended' },
+];
+
 /** Everyone who registered: one line per person, with the latest slot they booked. */
 export function People({ filters }: { filters: Filters }) {
   return (
     <List<Person> filters={filters} path="/platform/registrations/people" exportPath="/platform/registrations/export" extra={{ status: filters.status }}
       title="Registered people" noun={['person', 'people']} note="one line each, with the latest slot they booked"
-      actions={<Segmented<Status> label="Attendance" value={filters.status as Status} onChange={(status) => filters.set({ status })}
-        options={[{ value: '', label: 'Everyone' }, { value: 'missed', label: 'Missed their date' }, { value: 'not_attended', label: 'Not attended' }, { value: 'attended', label: 'Attended' }]} />}
+      actions={
+        <select aria-label="Which people" value={filters.status} onChange={(e) => filters.set({ status: e.target.value })} className="rounded-lg border border-niat-line bg-white px-2.5 py-1.5 text-sm text-niat-text">
+          {STATUSES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+        </select>}
       head={<><TH edge>Name</TH><TH>Phone</TH><TH>City</TH><TH>Slot booked</TH><TH>Attended</TH><TH>Source</TH><TH>Invited by</TH><TH edge>School / college</TH></>}
       row={(p) => (
         <tr key={p.id} className="h-10 hover:bg-stone-50">

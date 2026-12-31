@@ -305,7 +305,7 @@ export async function citiesOf(locationIds: number[] | null): Promise<string[] |
   return [...new Set(rows.flatMap((l) => locationCity(l) ?? []))];
 }
 
-const ATTENDED = `EXISTS (SELECT 1 FROM participants p JOIN event_participants ep ON ep.participant_id = p.id
+export const ATTENDED = `EXISTS (SELECT 1 FROM participants p JOIN event_participants ep ON ep.participant_id = p.id
   WHERE p.phone = r.phone AND ep.status = 'checked_in')`;
 /** One row per person and city: their latest booking ($1: the cities to include, or NULL for all). */
 export const people = (slot = '') => `SELECT DISTINCT ON (r.phone, r.city) r.*, ${ATTENDED} AS attended, COUNT(*) OVER (PARTITION BY r.phone, r.city)::int AS bookings,

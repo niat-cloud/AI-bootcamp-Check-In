@@ -62,14 +62,29 @@ Every sign-up from the registration page lives in one table, `registrations`, wh
 
 ### The Registrations page
 
-**Admin → Registrations** has three views that share one row of filters (state or city, date, source, invite code). The filters are part of the address, so a filtered page can be shared. Location admins see only their own cities.
+**Admin → Registrations** opens on a dashboard with everything on one page; each part of it has a view of its own with the rest. The filters (state or city, date, source, invite code) are part of the address, so a filtered page can be shared. Location admins see only their own cities.
 
-- **Dashboard:** from registered to attended, what the next dates may bring, registrations per day, sources and invite codes, who was in the room at each event, cities and colleges. **Registered people** and **Attendees** are the lists behind it, each with a CSV export.
-- **Show-up** counts only people whose date had a check-in event. For anyone else nobody recorded whether they came, so they are neither "came" nor "missed".
-- **An invite code is a person who calls students.** The super admin adds their name on the dashboard, and it then appears everywhere the code does. A student counts for the code of their latest registration.
-- **Vs average** is how many more or fewer of someone's students came than each event's average would give, so callers in different cities can be compared. Bold marks a difference of more than two standard deviations.
-- **Coming up** takes the bookings so far and applies the turnout of the city's last six events (at least three): together, at their worst and at their best. It doesn't guess how many more will book.
-- **Someone who attended before and comes back** is shown as *Came again*, never as a walk-in, and stays credited to whoever brought them. If they register for the new date they are on its list like anyone else. The dashboard also looks up each walk-in's number, so a person the desk added by hand counts as registered if they had registered.
+| View | What it shows | Built from |
+| --- | --- | --- |
+| **Dashboard** | The totals, how full the next event will be, whom to call, and the main points of the views below | `server/src/services/registrationsDashboard.ts` |
+| **Regions** | Where do people register, turn up and come from? | `server/src/services/registrationInsights.ts`, areas in `server/src/lib/areas.ts` |
+| **Who brings people** | Which callers and sources bring people who come? | `registrationInsights.ts` |
+| **Past events** | How full were the rooms, and who was in them? | `registrationInsights.ts` |
+| **Registered people**, **Attendees** | The lists behind the numbers, with a CSV export | `registrationInsights.ts` |
+
+What the numbers mean, everywhere on the page (`server/src/lib/metrics.ts`):
+
+- **Show-up** is the people who came on the date they booked, out of those whose date had a check-in event. For anyone else nobody recorded whether they came, so they are neither "came" nor "missed". Below 20 people it is written "8 of 17", not as a percentage.
+- **Likely to come** = (bookings up to yesterday + the bookings that usually still arrive in the days left) × everyone who attended ÷ everyone booked, over the city's last six events. It needs three past events with at least 20 bookings each and appears seven days before the date. The range is 0.7 to 1.4 times the estimate. Replayed on six past events it was typically 11–13% off at two to four days before, 20% at five and 32% at seven.
+- **Against average** is how many more or fewer of someone's students came than each event's average would give, so callers in different cities can be compared. The words "more" and "fewer than usual" need at least 20 people and a difference of more than two standard deviations.
+- **Areas** come from what attendees typed at check-in, grouped into zones. They show who came, not where demand is: the registration form doesn't ask for an area.
+
+Good to know:
+
+- **The dates ahead** are about everyone booked for them, so the dashboard leaves them out while a date, source or invite code is chosen.
+- **People to call** opens two lists, also under *Registered people*: those who booked more than a week ahead for an event in the next seven days, and those whose date in the last 14 days had no recorded check-in and who haven't booked a later one. Fewer than five people are not mentioned on the dashboard.
+- **An invite code is a person who calls students.** The super admin adds their name under *Who brings people*, and it then appears everywhere the code does. A student counts for the code of their latest registration.
+- **Someone who attended before and comes back** is shown as *Came again*, never as a walk-in, and stays credited to whoever brought them. If they register for the new date they are on its list like anyone else. The page also looks up each walk-in's number, so a person the desk added by hand counts as registered if they had registered.
 - **Dates in the sheet** come both month first and day first ("1/12/2026" can be 1 December). The slot settles which one it is: people register at most three weeks ahead (`parseTimestamp` in `server/src/lib/registrationRow.ts`).
 
 To check or load an exported sheet by hand: `npm run registrations:load -- "path/to/file.tsv"` prints a report and saves nothing; add `--write` to save.

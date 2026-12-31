@@ -5,8 +5,11 @@ import { PageHeader, useAdmin } from './AdminLayout';
 import { Card } from './dashboard/ui';
 import { EmptyState, Icons } from './kit';
 import { n, NO_SOURCE, sourceLabel, useFilters, type Filters, type Overview, type View } from './registrations/data';
-import Insights from './registrations/Insights';
+import Callers from './registrations/Callers';
+import Dashboard from './registrations/Dashboard';
 import { Attendees, People } from './registrations/Lists';
+import PastEvents from './registrations/PastEvents';
+import Regions from './registrations/Regions';
 
 const ago = (iso: string) => {
   const minutes = Math.floor((Date.now() - new Date(iso).getTime()) / 60_000);
@@ -19,8 +22,13 @@ const ago = (iso: string) => {
 /** The sheet checks in every 10 minutes even with nothing new, so half an hour of silence means it stopped. */
 const SILENT_MS = 30 * 60_000;
 
-const VIEWS: { value: View; label: string }[] = [
-  { value: 'dashboard', label: 'Dashboard' }, { value: 'people', label: 'Registered people' }, { value: 'attendees', label: 'Attendees' },
+/** On a phone the tabs scroll sideways: bring the open one into sight. */
+const showTab = (tab: HTMLButtonElement | null) => tab?.scrollIntoView({ block: 'nearest', inline: 'center' });
+
+/** Everything on one page, then a view for each part of it in full, then the lists behind them. */
+const VIEWS: { value: View; label: string; list?: boolean }[] = [
+  { value: 'dashboard', label: 'Dashboard' }, { value: 'regions', label: 'Regions' }, { value: 'callers', label: 'Who brings people' }, { value: 'events', label: 'Past events' },
+  { value: 'people', label: 'Registered people', list: true }, { value: 'attendees', label: 'Attendees', list: true },
 ];
 
 /** Everyone who ever registered and everyone who came, by city, source and invite code. Events fill themselves from this list. */
@@ -44,7 +52,7 @@ export default function Registrations() {
   return (
     <div className="pb-12">
       <PageHeader title="Registrations"
-        subtitle="Who registered, who came, and who brought them. Check-in events fill themselves from this list, by city."
+        subtitle="Who registered, who came, who brought them, and how full the next event will be."
         badge={overview && <SyncPill overview={overview} />} />
 
       {error && <p role="alert" className="mb-4 rounded-xl bg-niat-pink px-4 py-3 text-sm font-medium text-niat-maroon-dark">{error}</p>}
@@ -60,23 +68,25 @@ export default function Registrations() {
           {isSuper && <SyncProblems overview={overview} />}
           {overview.needsCity.length > 0 && <NeedsCity overview={overview} onChanged={load} />}
           <nav aria-label="Registrations views" className="flex gap-1 overflow-x-auto overflow-y-hidden border-b border-niat-line">
-            {VIEWS.map((v) => (
-              <button key={v.value} type="button" aria-current={filters.view === v.value ? 'page' : undefined}
+            {VIEWS.map((v, i) => [
+              v.list && !VIEWS[i - 1].list && <span key="divider" className="mx-3 my-2.5 w-px shrink-0 bg-niat-line" aria-hidden="true" />,
+              <button key={v.value} type="button" ref={filters.view === v.value ? showTab : undefined} aria-current={filters.view === v.value ? 'page' : undefined}
                 onClick={() => filters.set({ view: v.value === 'dashboard' ? '' : v.value, status: '', q: '' }, false)}
                 className={`cursor-pointer whitespace-nowrap border-b-2 px-3 py-2.5 text-sm font-semibold transition-colors ${
                   filters.view === v.value ? 'border-niat-maroon text-niat-maroon' : 'border-transparent text-niat-muted hover:text-niat-text'}`}>{v.label}</button>
-            ))}
+            ])}
           </nav>
           <FilterBar overview={overview} filters={filters} />
-          {filters.view === 'people' ? <People filters={filters} /> : filters.view === 'attendees' ? <Attendees filters={filters} />
-            : <Insights filters={filters} canName={isSuper} onNamed={load} />}
+          {filters.view === 'people' ? <People key={filters.status} filters={filters} /> : filters.view === 'attendees' ? <Attendees filters={filters} />
+            : filters.view === 'regions' ? <Regions filters={filters} /> : filters.view === 'events' ? <PastEvents filters={filters} />
+              : filters.view === 'callers' ? <Callers filters={filters} canName={isSuper} onNamed={load} /> : <Dashboard filters={filters} />}
         </div>
       )}
     </div>
   );
 }
 
-/** One row of filters for all three views. */
+/** One row of filters for every view. */
 function FilterBar({ overview, filters }: { overview: Overview; filters: Filters }) {
   const states = [...new Set(overview.cities.map((c) => c.state))].sort();
   const cities = overview.cities.filter((c) => (filters.city ? c.city === filters.city : !filters.state || c.state === filters.state));
