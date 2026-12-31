@@ -1,52 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
-import { api, downloadFile, formatDate, type ApiError } from '../../lib/api';
+import { Link } from 'react-router-dom';
+import { api, formatDate, type ApiError } from '../../lib/api';
 import { PageHeader, useAdmin } from './AdminLayout';
-import { Card, Segmented, StatTile } from './dashboard/ui';
-import { EmptyState, formatPhone, Icons } from './kit';
-
-interface CityTotals {
-  city: string;
-  label: string;
-  people: number;
-  attended: number;
-  bookings: number;
-  slots: { slot: string | null; people: number; attended: number }[];
-}
-
-interface Sync {
-  channel: 'sheet' | 'platform' | 'file';
-  lastSeenAt: string;
-  lastRowsAt: string | null;
-  lastResult?: { rejected: { row: number; reason: string }[] } | null;
-}
-
-interface Overview {
-  total: number;
-  cities: CityTotals[];
-  needsCity: { text: string; count: number }[];
-  cityChoices: { city: string; label: string }[];
-  sync: Sync[];
-  configured: boolean;
-}
-
-interface Person {
-  id: number;
-  name: string;
-  phone: string;
-  college: string;
-  city: string;
-  cityRaw: string;
-  slot: string | null;
-  source: string | null;
-  registeredAt: string | null;
-  attended: boolean;
-  bookings: number;
-}
-
-type Status = '' | 'attended' | 'not_attended';
-
-const n = (v: number) => v.toLocaleString('en-IN');
+import { Card } from './dashboard/ui';
+import { EmptyState, Icons } from './kit';
+import { n, NO_SOURCE, sourceLabel, useFilters, type Filters, type Overview, type View } from './registrations/data';
+import Insights from './registrations/Insights';
+import { Attendees, People } from './registrations/Lists';
 
 const ago = (iso: string) => {
   const minutes = Math.floor((Date.now() - new Date(iso).getTime()) / 60_000);
@@ -59,9 +19,14 @@ const ago = (iso: string) => {
 /** The sheet checks in every 10 minutes even with nothing new, so half an hour of silence means it stopped. */
 const SILENT_MS = 30 * 60_000;
 
-/** Everyone who ever registered, by city. Events fill themselves from this list. */
+const VIEWS: { value: View; label: string }[] = [
+  { value: 'dashboard', label: 'Dashboard' }, { value: 'people', label: 'Registered people' }, { value: 'attendees', label: 'Attendees' },
+];
+
+/** Everyone who ever registered and everyone who came, by city, source and invite code. Events fill themselves from this list. */
 export default function Registrations() {
   const { user } = useAdmin();
+  const filters = useFilters();
   const [overview, setOverview] = useState<Overview | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -74,14 +39,12 @@ export default function Registrations() {
     return () => clearInterval(timer);
   }, [load]);
 
-  const people = overview?.cities.reduce((sum, c) => sum + c.people, 0) ?? 0;
-  const attended = overview?.cities.reduce((sum, c) => sum + c.attended, 0) ?? 0;
   const isSuper = user.role === 'super_admin';
 
   return (
     <div className="pb-12">
       <PageHeader title="Registrations"
-        subtitle="Everyone who registered, by city. A check-in event lists its city’s people automatically, leaving out those who already attended."
+        subtitle="Who registered, who came, and who brought them. Check-in events fill themselves from this list, by city."
         badge={overview && <SyncPill overview={overview} />} />
 
       {error && <p role="alert" className="mb-4 rounded-xl bg-niat-pink px-4 py-3 text-sm font-medium text-niat-maroon-dark">{error}</p>}
@@ -94,15 +57,67 @@ export default function Registrations() {
         </EmptyState>
       ) : (
         <div className="space-y-4">
-          <dl className="grid grid-cols-3 gap-2 sm:gap-3">
-            <StatTile label="People" value={n(people)} hint={`${n(overview.total)} registrations in all`} />
-            <StatTile label="Attended" value={n(attended)} hint="Checked in at an event on this platform" tone={attended ? 'good' : undefined} />
-            <StatTile label="Not attended yet" value={n(people - attended)} hint="Can still be invited" />
-          </dl>
           {isSuper && <SyncProblems overview={overview} />}
           {overview.needsCity.length > 0 && <NeedsCity overview={overview} onChanged={load} />}
-          <People cities={overview.cities} />
+          <nav aria-label="Registrations views" className="flex gap-1 overflow-x-auto overflow-y-hidden border-b border-niat-line">
+            {VIEWS.map((v) => (
+              <button key={v.value} type="button" aria-current={filters.view === v.value ? 'page' : undefined}
+                onClick={() => filters.set({ view: v.value === 'dashboard' ? '' : v.value, status: '', q: '' }, false)}
+                className={`cursor-pointer whitespace-nowrap border-b-2 px-3 py-2.5 text-sm font-semibold transition-colors ${
+                  filters.view === v.value ? 'border-niat-maroon text-niat-maroon' : 'border-transparent text-niat-muted hover:text-niat-text'}`}>{v.label}</button>
+            ))}
+          </nav>
+          <FilterBar overview={overview} filters={filters} />
+          {filters.view === 'people' ? <People filters={filters} /> : filters.view === 'attendees' ? <Attendees filters={filters} />
+            : <Insights filters={filters} canName={isSuper} onNamed={load} />}
         </div>
+      )}
+    </div>
+  );
+}
+
+/** One row of filters for all three views. */
+function FilterBar({ overview, filters }: { overview: Overview; filters: Filters }) {
+  const states = [...new Set(overview.cities.map((c) => c.state))].sort();
+  const cities = overview.cities.filter((c) => (filters.city ? c.city === filters.city : !filters.state || c.state === filters.state));
+  const slots = [...new Set(cities.flatMap((c) => c.slots.map((s) => s.slot)))].sort((a, b) => (b ?? '').localeCompare(a ?? ''));
+  const sources = overview.sources.map((s) => ({ ...s, key: s.source ?? NO_SOURCE }));
+  const codes = sources.filter((s) => !filters.source || s.key === filters.source).flatMap((s) => s.codes)
+    .sort((a, b) => Number(!a.name) - Number(!b.name) || (a.name ?? a.code).localeCompare(b.name ?? b.code));
+  const box = (on: boolean) => `max-w-full rounded-lg border bg-white px-2.5 py-1.5 text-sm ${on ? 'border-niat-maroon/50 font-semibold text-niat-maroon' : 'border-niat-line text-niat-text'}`;
+  return (
+    <div role="group" aria-label="Filters" className="grid grid-cols-2 items-center gap-2 sm:flex sm:flex-wrap">
+      <select aria-label="State or city" className={box(Boolean(filters.city || filters.state))}
+        value={filters.city ? `c:${filters.city}` : filters.state ? `s:${filters.state}` : ''}
+        onChange={(e) => { const v = e.target.value; const city = v.startsWith('c:') ? v.slice(2) : ''; const state = v.startsWith('s:') ? v.slice(2) : '';
+          // Keep the date if the new choice has it.
+          const has = overview.cities.some((c) => (city ? c.city === city : !state || c.state === state) && c.slots.some((s) => (s.slot ?? 'none') === filters.slot));
+          filters.set({ city, state, slot: has ? filters.slot : '' }); }}>
+        <option value="">All states and cities</option>
+        {states.map((state) => (
+          <optgroup key={state} label={state}>
+            {overview.cities.filter((c) => c.state === state).length > 1 && <option value={`s:${state}`}>All of {state}</option>}
+            {overview.cities.filter((c) => c.state === state).map((c) => <option key={c.city} value={`c:${c.city}`}>{c.label}</option>)}
+          </optgroup>
+        ))}
+      </select>
+      <select aria-label="Event date" className={box(Boolean(filters.slot))} value={filters.slot} onChange={(e) => filters.set({ slot: e.target.value })}>
+        <option value="">All dates</option>
+        {slots.map((s) => <option key={s ?? 'none'} value={s ?? 'none'}>{s ? formatDate(s) : 'No slot chosen'}</option>)}
+      </select>
+      <select aria-label="Source" className={box(Boolean(filters.source))} value={filters.source} onChange={(e) => filters.set({ source: e.target.value, code: '' })}>
+        <option value="">All sources</option>
+        {sources.map((s) => <option key={s.key} value={s.key}>{sourceLabel(s.source)}</option>)}
+      </select>
+      {codes.length > 0 && (
+        <select aria-label="Invite code" className={box(Boolean(filters.code))} value={filters.code} onChange={(e) => filters.set({ code: e.target.value })}>
+          <option value="">All invite codes</option>
+          {codes.map((c) => <option key={c.code} value={c.code}>{c.name ? `${c.name} (${c.code})` : c.code}</option>)}
+        </select>
+      )}
+      {filters.active && (
+        <button type="button" className="cursor-pointer px-2 py-1.5 text-sm font-semibold text-niat-maroon hover:underline"
+          onClick={() => filters.set({ state: '', city: '', slot: '', source: '', code: '' })}>Clear filters</button>
       )}
     </div>
   );
@@ -177,120 +192,5 @@ function NeedsCity({ overview, onChanged }: { overview: Overview; onChanged: () 
         ))}
       </ul>
     </Card>
-  );
-}
-
-/** The city totals and, below them, the people: one line each, with the latest slot they booked. */
-function People({ cities }: { cities: CityTotals[] }) {
-  const [params, setParams] = useSearchParams();
-  const city = params.get('city') ?? '';
-  const slot = params.get('slot') ?? '';
-  const status = (params.get('status') ?? '') as Status;
-  const [q, setQ] = useState(params.get('q') ?? '');
-  const [list, setList] = useState<{ total: number; rows: Person[] } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [exporting, setExporting] = useState(false);
-
-  // The filters live in the address, so Back, refresh and a shared link show the same list.
-  const set = (changes: Record<string, string>) => setParams((prev) => {
-    const next = new URLSearchParams(prev);
-    for (const [key, value] of Object.entries(changes)) if (value) next.set(key, value); else next.delete(key);
-    return next;
-  }, { replace: true });
-
-  const query = new URLSearchParams({ city, slot, status, q: q.trim() }).toString();
-  useEffect(() => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => {
-      api<{ total: number; rows: Person[] }>(`/platform/registrations/people?${query}`, { signal: controller.signal })
-        .then((r) => { setList(r); setError(null); })
-        .catch((err) => { if ((err as Error).name !== 'AbortError') setError((err as Error).message); });
-    }, 200);
-    return () => { clearTimeout(timer); controller.abort(); };
-  }, [query]);
-
-  const exportList = async () => {
-    setExporting(true);
-    try {
-      await downloadFile(`/platform/registrations/export?${query}`, 'registrations.csv');
-      setError(null);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setExporting(false);
-    }
-  };
-
-  const chosen = cities.find((c) => c.city === city);
-  const slots = [...new Set((chosen ? [chosen] : cities).flatMap((c) => c.slots.map((s) => s.slot)))]
-    .sort((a, b) => (b ?? '').localeCompare(a ?? ''));
-
-  return (
-    <>
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" role="group" aria-label="Cities">
-        {cities.map((c) => (
-          <button key={c.city} type="button" aria-pressed={city === c.city} onClick={() => set({ city: city === c.city ? '' : c.city, slot: '' })}
-            className={`cursor-pointer rounded-2xl border bg-white p-4 text-left shadow-[var(--shadow-card)] transition-colors ${
-              city === c.city ? 'border-niat-maroon/50 ring-2 ring-niat-maroon/15' : 'border-niat-line hover:border-niat-maroon/25'}`}>
-            <span className="block text-sm font-semibold text-niat-muted">{c.label}</span>
-            <span className="mt-0.5 block text-2xl font-bold tabular-nums text-niat-text">{n(c.people)}</span>
-            <span className="block text-[13px] text-niat-muted">{c.attended ? `${n(c.attended)} attended · ${n(c.people - c.attended)} not yet` : 'None attended yet'}</span>
-          </button>
-        ))}
-      </div>
-
-      <Card title={chosen ? `People in ${chosen.label}` : 'People'}
-        subtitle={list ? `${n(list.total)} ${list.total === 1 ? 'person' : 'people'}, with the latest slot each one booked` : 'Loading…'}
-        actions={<>
-          <Segmented<Status> label="Attendance" value={status} onChange={(v) => set({ status: v })}
-            options={[{ value: '', label: 'Everyone' }, { value: 'not_attended', label: 'Not attended' }, { value: 'attended', label: 'Attended' }]} />
-          <select aria-label="Slot booked" value={slot} onChange={(e) => set({ slot: e.target.value })}
-            className="rounded-lg border border-niat-line bg-white px-2.5 py-1.5 text-sm text-niat-text">
-            <option value="">All slots</option>
-            {slots.map((s) => <option key={s ?? 'none'} value={s ?? 'none'}>{s ? formatDate(s) : 'No slot chosen'}</option>)}
-          </select>
-          <input type="search" aria-label="Search people" placeholder="Name, phone, college…" value={q}
-            onChange={(e) => { setQ(e.target.value); set({ q: e.target.value.trim() }); }}
-            className="w-56 rounded-lg border border-niat-line bg-white px-2.5 py-1.5 text-sm outline-none focus:border-niat-maroon focus:ring-4 focus:ring-niat-maroon/10" />
-          <button type="button" className="btn-secondary px-3 py-1.5 text-sm" onClick={exportList} disabled={exporting || !list?.total}>
-            {exporting ? 'Exporting…' : 'Export CSV'}
-          </button>
-        </>}>
-        {error && <p role="alert" className="mb-3 rounded-lg bg-niat-pink px-3 py-2 text-sm text-niat-maroon-dark">{error}</p>}
-        {list?.rows.length === 0 ? (
-          <p className="rounded-xl bg-niat-warm-white px-4 py-8 text-center text-sm text-niat-muted">No one matches these filters.</p>
-        ) : (
-          <div className="-mx-5 max-h-[36rem] overflow-auto border-y border-niat-line">
-            <table className="w-full text-left text-[13px]">
-              <thead className="sticky top-0 bg-niat-warm-white text-xs font-semibold text-niat-muted">
-                <tr>
-                  <th className="px-5 py-2.5">Name</th><th className="px-3">Phone</th>{!chosen && <th className="px-3">City</th>}
-                  <th className="px-3">Slot booked</th><th className="px-3">Attended</th><th className="px-3">Source</th><th className="px-5">School / college</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-niat-line/60">
-                {list?.rows.map((p) => (
-                  <tr key={p.id} className="h-10 hover:bg-stone-50">
-                    <td className="px-5 font-semibold text-niat-text">
-                      {p.name}
-                      {p.bookings > 1 && <span className="ml-2 whitespace-nowrap rounded-full bg-stone-100 px-1.5 py-px text-[11px] font-semibold text-niat-muted">booked {p.bookings} times</span>}
-                    </td>
-                    <td className="whitespace-nowrap px-3 tabular-nums"><a href={`tel:+91${p.phone}`} className="text-niat-maroon hover:underline">{formatPhone(p.phone)}</a></td>
-                    {!chosen && <td className="whitespace-nowrap px-3 text-niat-muted">{p.city}</td>}
-                    <td className="whitespace-nowrap px-3 text-niat-muted">{p.slot ? formatDate(p.slot) : '—'}</td>
-                    <td className="whitespace-nowrap px-3">{p.attended ? <span className="font-medium text-emerald-700">✓ Yes</span> : <span className="text-niat-muted">Not yet</span>}</td>
-                    <td className="max-w-[9rem] truncate px-3 text-niat-muted">{p.source ?? '—'}</td>
-                    <td className="max-w-[16rem] truncate px-5 text-niat-muted" title={p.college}>{p.college || '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-        {list && list.rows.length < list.total && (
-          <p className="mt-3 text-sm text-niat-muted">Showing the newest {list.rows.length} of {n(list.total)}. Export the CSV for the full list.</p>
-        )}
-      </Card>
-    </>
   );
 }

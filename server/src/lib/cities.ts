@@ -6,6 +6,11 @@
 /** Cities the bootcamp has run in, recognised even before they are added under Admin → Locations. */
 const KNOWN_CITIES = ['hyderabad', 'bengaluru', 'visakhapatnam', 'vijayawada', 'guntur', 'tirupati', 'delhi'];
 
+const STATES: Record<string, string> = {
+  hyderabad: 'Telangana', bengaluru: 'Karnataka', visakhapatnam: 'Andhra Pradesh', vijayawada: 'Andhra Pradesh',
+  guntur: 'Andhra Pradesh', tirupati: 'Andhra Pradesh', delhi: 'Delhi',
+};
+
 const SYNONYMS: Record<string, string> = {
   hyd: 'hyderabad', hyderbad: 'hyderabad', hydrabad: 'hyderabad', secunderabad: 'hyderabad',
   bangalore: 'bengaluru', banglore: 'bengaluru', bengalore: 'bengaluru', bengaluru: 'bengaluru', blr: 'bengaluru',
@@ -25,7 +30,7 @@ export const cityKey = (text: string | null | undefined) =>
 
 export const cityLabel = (city: string) => city.replace(/\b[a-z]/g, (c) => c.toUpperCase());
 
-export interface LocationName { name: string; city: string }
+export interface LocationName { name: string; city: string; state?: string }
 
 /** The one city named somewhere in the text ("Mehdipatnam, Hyd"), or null when none or several are. */
 function cityWithin(key: string, known: Set<string>): string | null {
@@ -51,15 +56,21 @@ export function locationCity(loc: LocationName): string | null {
 /** True for a city's own name or a known spelling of it, false for an area such as "Kukatpally". */
 export const isCityName = (key: string, book: CityBook) => book.known.has(key) || key in SYNONYMS;
 
-export interface CityBook { known: Set<string>; aliases: Map<string, string> }
+export interface CityBook { known: Set<string>; aliases: Map<string, string>; states: Map<string, string> }
+
+/** A city's state: built in for the known cities, else as typed under Admin → Locations. */
+export const cityState = (city: string, book: CityBook) => STATES[city] ?? book.states.get(city) ?? 'Other states';
 
 export function cityBook(locations: LocationName[], aliases: { alias: string; city: string }[]): CityBook {
   const known = new Set(KNOWN_CITIES);
+  const states = new Map<string, string>();
   for (const l of locations) {
     const city = locationCity(l);
-    if (city) known.add(city);
+    if (!city) continue;
+    known.add(city);
+    if (l.state?.trim()) states.set(city, l.state.trim());
   }
-  return { known, aliases: new Map(aliases.map((a) => [a.alias, a.city])) };
+  return { known, states, aliases: new Map(aliases.map((a) => [a.alias, a.city])) };
 }
 
 /**

@@ -6,7 +6,8 @@ export function OverviewStats({ stats }: { stats: RoomsOverview['stats'] }) {
   const arrivalsVsExpected = stats.arrivals - stats.expected;
   const tiles = [
     { label: 'Expected', value: stats.expected, hint: 'Planning estimate' },
-    { label: 'Registered', value: stats.participants, hint: stats.walkIns ? `${stats.registered} in advance · ${stats.walkIns} walk-ins` : 'In advance' },
+    { label: 'Registered', value: stats.participants, hint: stats.participants > stats.registered
+      ? [`${stats.registered} in advance`, stats.cameAgain && `${stats.cameAgain} came again`, stats.walkIns && `${stats.walkIns} walk-ins`].filter(Boolean).join(' · ') : 'In advance' },
     {
       label: 'Arrived',
       value: stats.arrivals,

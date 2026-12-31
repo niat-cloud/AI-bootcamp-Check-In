@@ -89,7 +89,7 @@ publicRouter.get('/events/:location/:slug', async (req, res) => {
 
 /**
  * Step 1: the student types their phone number. Tells the page which step comes next:
- * seated (show the seat), waiting, registered (confirm details), returning (prefilled form) or new.
+ * seated (show the seat), waiting, registered (confirm details), returning (attended an earlier event) or new.
  */
 publicRouter.post('/events/:location/:slug/lookup', async (req, res) => {
   const { phone: raw, ref } = z.object({ phone: z.string().trim().max(20).optional(), ref: z.string().max(300).optional() }).parse(req.body);
@@ -101,7 +101,8 @@ publicRouter.post('/events/:location/:slug/lookup', async (req, res) => {
   const { rows: [row] } = await pool.query(
     `SELECT p.name, p.school_college, p.class, p.location, p.parent_phone IS NOT NULL AS has_parent_phone, p.parent_phone, p.parent_name,
        ep.id AS ep_id, ep.seat_id, ep.status, ep.registration_type,
-       ep.grade, ep.stream, ep.study_detail, ep.lunch
+       ep.grade, ep.stream, ep.study_detail, ep.lunch,
+       EXISTS (SELECT 1 FROM event_participants a WHERE a.participant_id = p.id AND a.status = 'checked_in' AND a.event_id <> $2) AS attended
      FROM participants p LEFT JOIN event_participants ep ON ep.participant_id = p.id AND ep.event_id = $2
      WHERE p.phone = $1`,
     [phone, event.id],
@@ -124,7 +125,8 @@ publicRouter.post('/events/:location/:slug/lookup', async (req, res) => {
     answers: row.grade ? { grade: row.grade, stream: row.stream, studyDetail: row.study_detail, lunch: row.lunch } : null,
   };
   if (row.status === 'waiting') return res.json({ state: 'waiting', participant });
-  res.json({ state: row.ep_id ? 'registered' : 'returning', participant });
+  // Known but not on this list: "welcome back" only if they really came before, not if they once signed up.
+  res.json({ state: !row.ep_id && row.attended ? 'returning' : 'registered', participant });
 });
 
 /**

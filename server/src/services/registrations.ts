@@ -1,5 +1,5 @@
 import { pool, withTransaction, type Db } from '../db/pool.js';
-import { cityBook, cityKey, cityLabel, locationCity, type CityBook } from '../lib/cities.js';
+import { cityBook, cityKey, cityLabel, cityState, locationCity, type CityBook } from '../lib/cities.js';
 import { AppError, notFound } from '../lib/errors.js';
 import { readRegistration, type RawRegistration, type Registration } from '../lib/registrationRow.js';
 
@@ -20,9 +20,24 @@ const INGEST_LOCK = 724_310_017;
 export const invitedOnly = (eventDate = '(SELECT ev.event_date FROM events ev WHERE ev.id = ep.event_id)') =>
   `(ep.from_registrations AND ep.status = 'registered' AND ep.booked_slot IS DISTINCT FROM ${eventDate})`;
 
+/**
+ * Came to an earlier event too (ep). Someone who turns up again without registering is a returning student,
+ * not a walk-in: walk-ins are people we had never seen.
+ */
+export const cameBefore = (eventDate = '(SELECT ev.event_date FROM events ev WHERE ev.id = ep.event_id)') =>
+  `EXISTS (SELECT 1 FROM event_participants b JOIN events be ON be.id = b.event_id
+    WHERE b.participant_id = ep.participant_id AND b.status = 'checked_in' AND be.event_date < ${eventDate})`;
+export const walkIn = (eventDate?: string) => `(ep.registration_type = 'walk_in' AND NOT ${cameBefore(eventDate)})`;
+/** Back again, without registering for this event. */
+export const cameAgain = (eventDate?: string) => `(ep.registration_type = 'walk_in' AND ${cameBefore(eventDate)})`;
+
+/** The invite code of a registration (r). Now and then something was typed after it; the first word is the code. */
+export const CODE = `NULLIF(upper(split_part(btrim(r.invite_code), ' ', 1)), '')`;
+const codeOf = (raw: string | null) => (raw ?? '').trim().split(' ')[0].toUpperCase();
+
 export async function loadCityBook(db: Db = pool): Promise<CityBook> {
   const [locations, aliases] = [
-    await db.query<{ name: string; city: string }>('SELECT name, city FROM locations'),
+    await db.query<{ name: string; city: string; state: string }>('SELECT name, city, state FROM locations'),
     await db.query<{ alias: string; city: string }>('SELECT alias, city FROM city_aliases'),
   ];
   return cityBook(locations.rows, aliases.rows);
@@ -60,6 +75,15 @@ const RECORD = `x (phone text, name text, college text, city_raw text, city text
   class_label text, area text)`;
 const DETAILS = ['name', 'college', 'city_raw', 'address', 'standard', 'stream', 'source', 'medium', 'campaign', 'invite_code', 'url', 'bootcamp_id'];
 
+/**
+ * A time saved earlier with its day and month swapped, so that the next full send of the sheet repairs it: either
+ * the same moment the other way round, or one after the slot itself, which nobody can register for.
+ */
+const DATE_CORRECTED = `COALESCE(registrations.registered_at > EXCLUDED.registered_at
+    AND (registrations.registered_at AT TIME ZONE 'Asia/Kolkata')::date > registrations.slot_date, false)
+  OR COALESCE(registrations.registered_at <> EXCLUDED.registered_at
+  AND to_char(registrations.registered_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-DD-MM HH24:MI:SS') = to_char(EXCLUDED.registered_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI:SS'), false)`;
+
 /** Saves a batch and adds the new people to their city's open events. Sending the same rows again changes nothing. */
 export async function ingest(rows: { row: number; data: RawRegistration }[], channel: string, reconcile = false): Promise<IngestResult> {
   const { bookings, rejected } = checkRows(rows, await loadCityBook());
@@ -74,12 +98,20 @@ export async function ingest(rows: { row: number; data: RawRegistration }[], cha
          city = CASE WHEN registrations.city_by_admin THEN registrations.city ELSE EXCLUDED.city END,
          registered_at = COALESCE(EXCLUDED.registered_at, registrations.registered_at),
          updated_at = now()
-       WHERE (registrations.registered_at IS NULL OR EXCLUDED.registered_at IS NULL OR EXCLUDED.registered_at >= registrations.registered_at)
+       WHERE ${DATE_CORRECTED} OR (registrations.registered_at IS NULL OR EXCLUDED.registered_at IS NULL OR EXCLUDED.registered_at >= registrations.registered_at)
          AND ((${DETAILS.map((c) => `registrations.${c}`).join(', ')}) IS DISTINCT FROM (${DETAILS.map((c) => `EXCLUDED.${c}`).join(', ')})
            OR (registrations.city IS DISTINCT FROM EXCLUDED.city AND NOT registrations.city_by_admin))
        RETURNING city, (xmax = 0) AS inserted`,
       [payload],
     );
+    // Every invite code is on file, ready for the name of the person it belongs to.
+    const codes = new Map(bookings.flatMap((b) => (codeOf(b.invite_code) ? [[codeOf(b.invite_code), b.source?.toLowerCase() ?? null] as const] : [])));
+    if (codes.size) {
+      await client.query(
+        `INSERT INTO invite_codes (code, source) SELECT * FROM unnest($1::text[], $2::text[]) ORDER BY 1
+         ON CONFLICT (code) DO UPDATE SET source = EXCLUDED.source WHERE invite_codes.source IS NULL AND EXCLUDED.source IS NOT NULL`,
+        [[...codes.keys()], [...codes.values()]]);
+    }
     // The person's own record. Someone we already know keeps what they told us at check-in: only blanks are filled.
     await client.query(
       `INSERT INTO participants (phone, name, school_college, class, location)
@@ -132,17 +164,22 @@ async function recordSync(channel: string, sent: number[], result: IngestResult,
 
 // ---- Events ----
 
-/** Everyone in a city who hasn't attended elsewhere and wasn't taken out of this event ($1 event, $2 city, $3 date). */
-const CITY_POOL = `SELECT DISTINCT ON (r.phone) p.id AS participant_id, r.slot_date, r.source
+/**
+ * Everyone in a city who hasn't attended elsewhere and wasn't taken out of this event ($1 event, $2 city, $3 date).
+ * Someone who attended and has since registered again, for this date, wants to come back: they are listed too.
+ */
+const CITY_POOL = `SELECT DISTINCT ON (r.phone) p.id AS participant_id, r.slot_date, r.source, r.registered_at
   FROM registrations r JOIN participants p ON p.phone = r.phone
   WHERE r.city = $2
-    AND NOT EXISTS (SELECT 1 FROM event_participants a WHERE a.participant_id = p.id AND a.status = 'checked_in' AND a.event_id <> $1)
+    AND NOT EXISTS (SELECT 1 FROM event_participants a JOIN events ae ON ae.id = a.event_id
+      WHERE a.participant_id = p.id AND a.status = 'checked_in' AND a.event_id <> $1
+        AND NOT COALESCE(r.slot_date = $3::date AND r.registered_at > COALESCE(a.check_in_time, a.arrived_at, (ae.event_date + 1)::timestamptz), false))
     AND NOT EXISTS (SELECT 1 FROM event_removals x WHERE x.participant_id = p.id AND x.event_id = $1)
   ORDER BY r.phone, (r.slot_date = $3::date) DESC NULLS LAST, r.slot_date DESC NULLS LAST, r.registered_at DESC NULLS LAST`;
 
 /**
  * Brings one event's automatic list up to date: adds people of its city, drops listed people who have since
- * attended another event, and refreshes the slot each one booked. Never touches anyone who has arrived, or
+ * attended another event (unless they registered again), and refreshes the slot each one booked. Never touches anyone who has arrived, or
  * anyone an admin imported. With the automatic list off, it removes whoever it had added.
  */
 export async function syncEvent(eventId: number): Promise<{ added: number; removed: number }> {
@@ -184,11 +221,11 @@ export async function syncEvent(eventId: number): Promise<{ added: number; remov
     );
     // Registered online minutes before arriving and reached the desk before the sync did: not a walk-in after all.
     await client.query(
-      `UPDATE event_participants ep SET registration_type = 'existing'
-       FROM registrations r JOIN participants p ON p.phone = r.phone
-       WHERE ep.event_id = $1 AND ep.registration_type = 'walk_in' AND ep.participant_id = p.id
-         AND r.city = $2 AND r.registered_at <= ep.created_at`,
-      [eventId, city],
+      `WITH pool AS (${CITY_POOL})
+       UPDATE event_participants ep SET registration_type = 'existing', from_registrations = true
+       FROM pool WHERE ep.event_id = $1 AND ep.registration_type = 'walk_in' AND ep.participant_id = pool.participant_id
+         AND pool.registered_at <= ep.created_at`,
+      params,
     );
     return { added: listed.filter((r) => r.inserted).length, removed: removed ?? 0 };
   });
@@ -270,26 +307,37 @@ export async function citiesOf(locationIds: number[] | null): Promise<string[] |
 
 const ATTENDED = `EXISTS (SELECT 1 FROM participants p JOIN event_participants ep ON ep.participant_id = p.id
   WHERE p.phone = r.phone AND ep.status = 'checked_in')`;
-/** One row per person and city: their latest booking ($1: the cities the admin may see, or NULL for all). */
-const PEOPLE = `SELECT DISTINCT ON (r.phone, r.city) r.*, ${ATTENDED} AS attended, COUNT(*) OVER (PARTITION BY r.phone, r.city)::int AS bookings
-  FROM registrations r WHERE ($1::text[] IS NULL OR r.city = ANY($1::text[]))
+/** One row per person and city: their latest booking ($1: the cities to include, or NULL for all). */
+export const people = (slot = '') => `SELECT DISTINCT ON (r.phone, r.city) r.*, ${ATTENDED} AS attended, COUNT(*) OVER (PARTITION BY r.phone, r.city)::int AS bookings,
+    lower(NULLIF(btrim(r.source), '')) AS "sourceKey", ${CODE} AS code
+  FROM registrations r WHERE ($1::text[] IS NULL OR r.city = ANY($1::text[])) ${slot}
   ORDER BY r.phone, r.city, r.slot_date DESC NULLS LAST, r.registered_at DESC NULLS LAST`;
 
 export async function registrationsOverview(scope: string[] | null) {
-  const [groups, needsCity, total, state, book] = await Promise.all([
+  const [groups, needsCity, total, state, book, credits] = await Promise.all([
     pool.query<{ city: string; slot: string | null; people: number; attended: number; bookings: number }>(
       `SELECT city, slot_date AS slot, COUNT(*)::int AS people, COUNT(*) FILTER (WHERE attended)::int AS attended, SUM(bookings)::int AS bookings
-       FROM (${PEOPLE}) x WHERE city IS NOT NULL GROUP BY city, slot_date ORDER BY slot_date DESC NULLS LAST`, [scope]),
+       FROM (${people()}) x WHERE city IS NOT NULL GROUP BY city, slot_date ORDER BY slot_date DESC NULLS LAST`, [scope]),
     scope ? null : pool.query<{ text: string; count: number }>(
       `SELECT city_raw AS text, COUNT(*)::int AS count FROM registrations WHERE city IS NULL GROUP BY city_raw ORDER BY count DESC, text LIMIT 100`),
     pool.query<{ n: number }>('SELECT COUNT(*)::int AS n FROM registrations r WHERE ($1::text[] IS NULL OR r.city = ANY($1::text[]))', [scope]),
     pool.query(`SELECT channel, last_seen_at AS "lastSeenAt", last_rows_at AS "lastRowsAt", last_result AS "lastResult"
       FROM registration_sync_state ORDER BY last_seen_at DESC`),
     loadCityBook(),
+    // Every source with its invite codes, for the filters. `person` is null until someone names the code.
+    pool.query<{ source: string | null; code: string | null; person: string | null }>(
+      `SELECT DISTINCT lower(NULLIF(btrim(r.source), '')) AS source, ${CODE} AS code, ic.person_name AS person
+       FROM registrations r LEFT JOIN invite_codes ic ON ic.code = ${CODE}
+       WHERE r.city IS NOT NULL AND ($1::text[] IS NULL OR r.city = ANY($1::text[])) ORDER BY 1 NULLS LAST, 2 NULLS LAST`, [scope]),
   ]);
-  const cities = new Map<string, { city: string; label: string; people: number; attended: number; bookings: number; slots: { slot: string | null; people: number; attended: number }[] }>();
+  const sources = new Map<string | null, { code: string; name: string | null }[]>();
+  for (const c of credits.rows) {
+    if (!sources.has(c.source)) sources.set(c.source, []);
+    if (c.code) sources.get(c.source)!.push({ code: c.code, name: c.person });
+  }
+  const cities = new Map<string, { city: string; label: string; state: string; people: number; attended: number; bookings: number; slots: { slot: string | null; people: number; attended: number }[] }>();
   for (const g of groups.rows) {
-    const c = cities.get(g.city) ?? { city: g.city, label: cityLabel(g.city), people: 0, attended: 0, bookings: 0, slots: [] };
+    const c = cities.get(g.city) ?? { city: g.city, label: cityLabel(g.city), state: cityState(g.city, book), people: 0, attended: 0, bookings: 0, slots: [] };
     c.people += g.people; c.attended += g.attended; c.bookings += g.bookings;
     c.slots.push({ slot: g.slot, people: g.people, attended: g.attended });
     cities.set(g.city, c);
@@ -297,37 +345,12 @@ export async function registrationsOverview(scope: string[] | null) {
   return {
     total: total.rows[0].n,
     cities: [...cities.values()].sort((a, b) => b.people - a.people),
+    sources: [...sources].map(([source, codes]) => ({ source, codes })),
     needsCity: needsCity?.rows ?? [],
     cityChoices: scope ? [] : [...book.known].sort().map((c) => ({ city: c, label: cityLabel(c) })),
     // Row-level errors carry nothing personal (row number and reason), but only the super admin can act on them.
     sync: scope ? state.rows.map(({ lastResult: _r, ...s }) => s) : state.rows,
   };
-}
-
-export interface ListQuery { city?: string; slot?: string; status?: string; q?: string }
-
-export async function listRegistrations(scope: string[] | null, v: ListQuery, limit: number | null) {
-  const params: unknown[] = [scope];
-  const conds = ['city IS NOT NULL'];
-  const add = (sql: (p: string) => string, value: unknown) => { params.push(value); conds.push(sql(`$${params.length}`)); };
-  if (v.city) add((p) => `city = ${p}`, v.city);
-  if (v.slot === 'none') conds.push('slot_date IS NULL');
-  else if (v.slot && /^\d{4}-\d{2}-\d{2}$/.test(v.slot)) add((p) => `slot_date = ${p}::date`, v.slot);
-  if (v.status === 'attended') conds.push('attended');
-  if (v.status === 'not_attended') conds.push('NOT attended');
-  for (const word of (v.q ?? '').toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5)) {
-    // A source only from its start: "asha" must not find everyone who came through "cba-tasha".
-    add((p) => `(lower(name) LIKE '%' || ${p} OR phone LIKE '%' || ${p} OR lower(college) LIKE '%' || ${p}
-      OR lower(city_raw) LIKE '%' || ${p} OR lower(COALESCE(source, '')) LIKE ${p})`, `${word.replace(/[%_\\]/g, '\\$&')}%`);
-  }
-  const { rows } = await pool.query(
-    `SELECT id, name, phone, college, city, city_raw AS "cityRaw", standard, stream, slot_date AS slot, source,
-       registered_at AS "registeredAt", attended, bookings, COUNT(*) OVER ()::int AS total
-     FROM (${PEOPLE}) x WHERE ${conds.join(' AND ')}
-     ORDER BY registered_at DESC NULLS LAST, id DESC ${limit ? `LIMIT ${Number(limit)}` : ''}`,
-    params,
-  );
-  return { total: (rows[0]?.total as number) ?? 0, rows: rows.map(({ total: _t, ...r }) => ({ ...r, city: cityLabel(r.city) })) };
 }
 
 /** Super admin: "these belong to Hyderabad". Remembers the spelling, so later sign-ups that use it need no help. */

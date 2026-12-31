@@ -7,7 +7,7 @@ import { adminOf } from '../lib/auth.js';
 import { notFound } from '../lib/errors.js';
 import { audit } from '../lib/audit.js';
 import { getDashboard, sourceCondition } from '../services/dashboard.js';
-import { invitedOnly } from '../services/registrations.js';
+import { cameAgain, cameBefore, invitedOnly, walkIn } from '../services/registrations.js';
 import { removeRegistrations } from '../services/participants.js';
 import { loadEvent } from './events.js';
 
@@ -63,7 +63,8 @@ const PARTICIPANT_SELECT = `
     p.class AS "className", p.location, ep.source, ep.registration_type AS "registrationType", ep.status,
     r.id AS "roomId", r.name AS room, t.team_number AS "teamNumber", ep.seat_label AS "seatLabel",
     ep.check_in_time AS "checkInTime", ep.arrived_at AS "arrivedAt",
-    ep.grade, ep.stream, ep.study_detail AS "studyDetail", ep.lunch, ep.booked_slot AS "bookedSlot"
+    ep.grade, ep.stream, ep.study_detail AS "studyDetail", ep.lunch, ep.booked_slot AS "bookedSlot",
+    ${cameBefore()} AS "cameBefore"
   FROM event_participants ep
   JOIN participants p ON p.id = ep.participant_id
   LEFT JOIN rooms r ON r.id = ep.room_id
@@ -86,7 +87,8 @@ function listFilters(query: Request['query'], params: unknown[]): string[] {
   if (filter === 'checked_in') conds.push('ep.seat_id IS NOT NULL');
   if (filter === 'pending') conds.push(`ep.seat_id IS NULL AND ep.status = 'registered'`);
   if (filter === 'waiting') conds.push(`ep.status = 'waiting'`);
-  if (filter === 'walk_in') conds.push(`ep.registration_type = 'walk_in'`);
+  if (filter === 'walk_in') conds.push(walkIn());
+  if (filter === 'returning') conds.push(cameBefore());
   if (filter === 'veg' || filter === 'non_veg') conds.push(`ep.lunch = '${filter}'`);
   // Which date they booked. Imported people are on this event's own list, so they count as this slot.
   const slot = String(query.slot ?? '');
@@ -239,8 +241,8 @@ adminRouter.get('/export', async (req, res) => {
     Stream: r.stream === 'other' ? (r.studyDetail ?? 'Other') : r.stream ? STREAMS[r.stream as keyof typeof STREAMS] : (r.grade === 'college' || r.grade === 'other' ? r.studyDetail ?? '' : ''),
     Lunch: r.lunch ? LUNCH[r.lunch as keyof typeof LUNCH] : '',
     'Coming From': r.location ?? '',
-    Source: r.source ?? (r.registrationType === 'walk_in' ? 'Walk-in' : ''),
-    'Registration Type': r.registrationType === 'walk_in' ? 'Walk-in' : 'Existing',
+    Source: r.source ?? (r.registrationType === 'walk_in' ? (r.cameBefore ? 'Came again' : 'Walk-in') : ''),
+    'Registration Type': r.registrationType === 'walk_in' ? (r.cameBefore ? 'Came again' : 'Walk-in') : 'Existing',
     'Slot Booked': r.bookedSlot ?? '',
     Status: r.checkInTime ? 'Checked In' : r.status === 'waiting' ? 'Waiting for Seat' : 'Not Arrived',
     Room: r.room ?? '',
@@ -277,7 +279,8 @@ adminRouter.get('/rooms-overview', async (req, res) => {
     pool.query(
       `SELECT
          COUNT(*) FILTER (WHERE registration_type = 'existing' AND NOT ${invitedOnly()})::int AS registered,
-         COUNT(*) FILTER (WHERE registration_type = 'walk_in')::int AS "walkIns",
+         COUNT(*) FILTER (WHERE ${walkIn()})::int AS "walkIns",
+         COUNT(*) FILTER (WHERE ${cameAgain()})::int AS "cameAgain",
          COUNT(*) FILTER (WHERE status IN ('waiting', 'checked_in'))::int AS arrivals,
          COUNT(*) FILTER (WHERE seat_id IS NOT NULL)::int AS assigned,
          COUNT(*) FILTER (WHERE status = 'waiting')::int AS waiting
@@ -350,11 +353,12 @@ adminRouter.get('/rooms-overview', async (req, res) => {
       expected: event.expectedStudents,
       registered: c.registered,
       walkIns: c.walkIns,
-      participants: c.registered + c.walkIns,
+      cameAgain: c.cameAgain,
+      participants: c.registered + c.walkIns + c.cameAgain,
       arrivals: c.arrivals,
       assigned: c.assigned,
       waiting: c.waiting,
-      notArrived: c.registered + c.walkIns - c.arrivals,
+      notArrived: c.registered + c.walkIns + c.cameAgain - c.arrivals,
       approvedCapacity,
       disabledCapacity: roomList.filter((r) => !r.isActive).reduce((n, r) => n + r.capacity, 0),
       availableSeats,

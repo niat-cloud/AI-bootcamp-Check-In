@@ -23,9 +23,11 @@ export interface SourceRow {
   /** What the participants list and export take as their `source` filter. */
   key: string;
   source: string;
-  kind: 'source' | 'walk_in' | 'none';
+  kind: 'source' | 'walk_in' | 'came_again' | 'none';
   registered: number;
   arrived: number;
+  /** The source split by invite code: each one is a person who invites students. */
+  codes: { code: string; name: string | null; registered: number; arrived: number }[];
 }
 
 export interface Room {
@@ -54,6 +56,10 @@ export interface DashboardData {
     /** Registered for this event before it, plus people from other dates who came. */
     registered: number;
     walkIns: number;
+    /** Back from an earlier event without registering again. */
+    cameAgain: number;
+    /** Everyone here who has been to an earlier event, registered or not. */
+    returning: number;
     total: number;
     /** Reached the venue: seated or waiting for a seat. */
     arrived: number;

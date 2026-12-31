@@ -64,7 +64,8 @@ export function KpiRow({ data, now, showCallList }: { data: DashboardData; now: 
             <div className="h-full rounded-full bg-niat-maroon transition-[width] duration-500" style={{ width: `${((s.capacity - s.seatsLeft) / s.capacity) * 100}%` }} />
           </div>
         )} />
-      <Tile label="Walk-ins" value={s.walkIns} hint="Registered at the venue" />
+      <Tile label="Walk-ins" value={s.walkIns} hint="First time here, not on the list"
+        action={s.returning > 0 && <Link to={`${href('participants')}?filter=returning`} className="text-sm font-semibold text-niat-maroon hover:underline">{s.returning.toLocaleString('en-IN')} came again <span aria-hidden="true">→</span></Link>} />
     </div>
   );
 }

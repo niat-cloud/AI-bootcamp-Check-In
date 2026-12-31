@@ -28,6 +28,12 @@ describe('reading the registrations sheet', () => {
     expect(parseTimestamp('12/31/2026 13:44:31')).toBe('2026-12-31T13:44:31+05:30');
     expect(parseTimestamp('9/5/2026 9:04:05')).toBe('2026-09-05T09:04:05+05:30');
     expect(parseTimestamp('soon')).toBeNull();
+    // The sheet mixes both orders; the slot tells which one a row uses.
+    expect(parseTimestamp('1/12/2026 10:00:00', '2026-12-13')).toBe('2026-12-01T10:00:00+05:30');
+    expect(parseTimestamp('12/1/2026 10:00:00', '2026-12-13')).toBe('2026-12-01T10:00:00+05:30');
+    expect(parseTimestamp('1/2/2027 10:00:00', '2027-01-03')).toBe('2027-01-02T10:00:00+05:30');
+    expect(parseTimestamp('27/12/2026 10:00:00', '2027-01-03')).toBe('2026-12-27T10:00:00+05:30');
+    expect(parseTimestamp('1/12/2026 10:00:00')).toBe('2026-01-12T10:00:00+05:30');
   });
 
   it('words the class as the check-in page does', () => {
