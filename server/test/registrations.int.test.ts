@@ -282,6 +282,26 @@ describe.skipIf(!url)('total registrations (database)', () => {
     expect(n).toEqual({ listed: 24, seats: 16 });
   });
 
+  it('seats a student whose saved details are longer than the check-in form allows', async () => {
+    const event = await createEvent('Long Text', '2027-01-31', hydId);
+    await open(event.id);
+    const college = 'Sri Example Educational Society’s '.repeat(8).trim();
+    const area = 'Near the old bus stand, '.repeat(6).trim();
+    await sync([row('Nila', '9000000020', area, 'Sunday, 31st January, 2027', { college })]);
+    await call(token, 'POST', `/events/${event.id}/import`, { rows: [
+      { rowNumber: 2, name: 'Omkar '.repeat(25), phone: '9000000021', schoolCollege: college, location: area, parentName: 'Parent '.repeat(20), parentPhone: '9811111111',
+        className: 'Studying Intermediate 2nd year / 12th standard - MPC / PCM (Maths Background)' }] });
+    for (const phone of ['9000000020', '9000000021']) {
+      const { participant: p } = (await call(null, 'POST', '/public/events/hyderabad/long-text/lookup', { phone })).body;
+      // What the page sends back when the student changes nothing.
+      const res = await call(null, 'POST', '/public/events/hyderabad/long-text/checkin', {
+        name: p.name, phone, schoolCollege: p.schoolCollege, location: p.location, parentName: p.parentName ?? 'Parent', parentPhone: '9811111111',
+        answers: { grade: 'class_12', stream: 'maths', lunch: 'veg' } });
+      expect(res.body).not.toHaveProperty('message');
+      expect(res.status).toBe(200);
+    }
+  });
+
   describe('the dashboard, invite codes and returning students', () => {
     const CODED = [...HEADERS, 'Invite Code'];
     const feb7 = 'Sunday, 7th February, 2027';
