@@ -14,15 +14,21 @@ export const eventNotActiveError = (status: string, date?: string) => new AppErr
     ? 'This event has ended. Check-in is closed.'
     : `Check-in hasn't opened yet${date ? ` (event date: ${date})` : ''}. Please try again when the event starts.`);
 
+/**
+ * Shortened, never refused: the page sends back what the registration sheet or an imported file had, which
+ * can be longer than the form lets anyone type, and a student at the door can't be turned away for that.
+ */
+const clip = (max: number) => (s: string) => s.slice(0, max).trim();
+
 /** Student details collected at check-in. Parent phone may be omitted when we already have one on file. */
 export const detailsInput = z.object({
-  name: z.string().trim().min(2, 'Full name is required').max(100),
+  name: z.string().trim().min(2, 'Full name is required').transform(clip(100)),
   phone: z.string().trim().min(1, 'Phone number is required').max(20),
   parentPhone: z.string().trim().max(20).optional(),
-  parentName: z.string().trim().max(100).optional(),
-  schoolCollege: z.string().trim().min(2, 'School/College is required').max(150),
-  className: z.string().trim().max(150).optional(),
-  location: z.string().trim().min(2, "The location you're coming from is required").max(100),
+  parentName: z.string().trim().transform(clip(100)).optional(),
+  schoolCollege: z.string().trim().min(2, 'School/College is required').transform(clip(150)),
+  className: z.string().trim().transform(clip(150)).optional(),
+  location: z.string().trim().min(2, "The location you're coming from is required").transform(clip(100)),
 });
 export type DetailsInput = z.infer<typeof detailsInput>;
 
