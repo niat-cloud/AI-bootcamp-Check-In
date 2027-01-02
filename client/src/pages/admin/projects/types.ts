@@ -60,6 +60,8 @@ export interface ProjectRoom {
   deadline: string | null;
   deadlinePassed: boolean;
   resultsLockedAt: string | null;
+  /** The Active Champ award: one student's name, shown on the room's slides. */
+  activeChamp: string | null;
   teamCount: number;
   submittedCount: number;
   lateCount: number;

@@ -34,7 +34,7 @@ async function hallQrPng(url: string, hall: string, event: string): Promise<stri
  * College events by team name: the admin adds the halls (Hall 5, Hall 6 …). Each hall gets its own QR code;
  * a team scans it, enters its team name and submits. There's no student list and no phone numbers.
  */
-export function Halls({ event }: { event: EventInfo }) {
+export function Halls({ event, onChanged }: { event: EventInfo; onChanged: () => void }) {
   const [rooms, setRooms] = useState<Room[]>([]);
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
@@ -63,6 +63,7 @@ export function Halls({ event }: { event: EventInfo }) {
     } finally {
       setBusy(false);
       await load();
+      onChanged();
     }
   };
 

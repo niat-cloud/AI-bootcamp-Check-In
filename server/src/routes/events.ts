@@ -4,6 +4,7 @@ import { pool, withTransaction, type Db } from '../db/pool.js';
 import { planRoomTeams } from '../lib/allocation.js';
 import { adminOf, canAccessLocation, eventScope, isSuper, type AdminUser } from '../lib/auth.js';
 import { AppError, badRequest, notFound } from '../lib/errors.js';
+import { whatsappLink } from '../lib/links.js';
 import { assertSlug, dateSlug, uniqueEventSlug } from '../lib/slug.js';
 import { closeEventList, invitedOnly, trySyncEvent } from '../services/registrations.js';
 import { allocateWaiting, createRoom, deleteRoom, moveRoom, updateRoom } from '../services/rooms.js';
@@ -14,7 +15,7 @@ export const eventsRouter = Router();
 const EVENT_COLUMNS = `e.id, e.name, e.event_date AS "date", e.event_time AS "time", e.status,
   e.expected_students AS "expectedStudents", e.team_size AS "teamSize", e.seat_labels AS "seatLabels",
   e.team_name_prefix AS "teamNamePrefix", e.active_pool_size AS "activePoolSize",
-  e.pool_fill_threshold AS "poolFillThreshold", e.checkin_enabled AS "checkinEnabled", e.submission_mode AS "submissionMode", e.auto_registrations AS "autoRegistrations", e.created_at AS "createdAt",
+  e.pool_fill_threshold AS "poolFillThreshold", e.checkin_enabled AS "checkinEnabled", e.submission_mode AS "submissionMode", e.auto_registrations AS "autoRegistrations", e.whatsapp_url AS "whatsappUrl", e.created_at AS "createdAt",
   e.activated_at AS "activatedAt", e.completed_at AS "completedAt",
   e.location_id AS "locationId", e.slug, l.name AS "locationName", l.slug AS "locationSlug",
   CASE WHEN l.slug IS NOT NULL AND e.slug IS NOT NULL THEN '/' || l.slug || '/' || e.slug END AS "publicPath"`;
@@ -36,6 +37,8 @@ const eventInput = z.object({
   checkinEnabled: z.boolean().default(true),
   /** College events only: 'roster' (college list + team lead adds teammates) or 'team_name' (halls + team name). */
   submissionMode: z.enum(['roster', 'team_name']).default('roster'),
+  /** The WhatsApp community for the whole event. Each room's own group link is given with its slides. */
+  whatsappUrl: whatsappLink.default(null),
 });
 
 function validateLabels(v: { teamSize: number; seatLabels: string[] }) {
@@ -110,10 +113,10 @@ eventsRouter.post('/', async (req, res) => {
   try {
     const { rows: [{ id }] } = await pool.query(
       `INSERT INTO events (name, event_date, event_time, expected_students, team_size, seat_labels,
-         team_name_prefix, active_pool_size, pool_fill_threshold, location_id, slug, checkin_enabled, submission_mode, auto_registrations)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $12) RETURNING id`,
+         team_name_prefix, active_pool_size, pool_fill_threshold, location_id, slug, checkin_enabled, submission_mode, auto_registrations, whatsapp_url)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $12, $14) RETURNING id`,
       [v.name, v.date, v.time, v.expectedStudents, v.teamSize, v.seatLabels, v.teamNamePrefix, v.activePoolSize,
-        v.poolFillThreshold, locationId, slug, v.checkinEnabled, v.submissionMode],
+        v.poolFillThreshold, locationId, slug, v.checkinEnabled, v.submissionMode, v.whatsappUrl],
     );
     // A check-in event starts with its city's registrations; nobody has to import a list.
     if (v.checkinEnabled) await trySyncEvent(id);
@@ -158,11 +161,11 @@ eventsRouter.patch('/:id', async (req, res) => {
     await pool.query(
       `UPDATE events SET name = $2, event_date = $3, event_time = $4, expected_students = $5, team_size = $6,
          seat_labels = $7, team_name_prefix = $8, active_pool_size = $9, pool_fill_threshold = $10,
-         location_id = $11, slug = $12, checkin_enabled = $13, submission_mode = $14,
+         location_id = $11, slug = $12, checkin_enabled = $13, submission_mode = $14, whatsapp_url = $15,
          auto_registrations = $13 AND (auto_registrations OR NOT checkin_enabled)
        WHERE id = $1`,
       [id, v.name, v.date, v.time, v.expectedStudents, v.teamSize, v.seatLabels, v.teamNamePrefix, v.activePoolSize,
-        v.poolFillThreshold, locationId, slug, v.checkinEnabled, v.submissionMode],
+        v.poolFillThreshold, locationId, slug, v.checkinEnabled, v.submissionMode, v.whatsappUrl],
     );
   } catch (err) {
     throw slugConflict(err);

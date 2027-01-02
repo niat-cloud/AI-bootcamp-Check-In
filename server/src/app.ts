@@ -16,6 +16,7 @@ import { platformRouter } from './routes/platform.js';
 import { projectsRouter } from './routes/projects.js';
 import { publicRouter } from './routes/public.js';
 import { eventRegistrationsRouter, registrationsRouter, registrationSyncRouter } from './routes/registrations.js';
+import { eventSlidesRouter, slidesSettingsRouter, slidesSyncRouter } from './routes/slides.js';
 
 /**
  * One id per request (Vercel's own id when there is one), sent back in `x-request-id` and in error bodies,
@@ -102,8 +103,12 @@ export function createApp() {
   // Registrations coming in from the Google Sheet or the registration platform, by secret key.
   app.use('/api/registrations', registrationSyncRouter);
 
+  // The script inside the master Google Slides deck, by secret key.
+  app.use('/api/slides', slidesSyncRouter);
+
   // Everything below needs a signed-in, approved admin.
   app.use('/api/platform/registrations', requireAdminAuth, registrationsRouter);
+  app.use('/api/platform/slides', requireAdminAuth, slidesSettingsRouter);
   app.use('/api/platform', requireAdminAuth, platformRouter);
   // Every /api/events/:id route is limited to events in the admin's own locations.
   app.use('/api/events/:id', requireAdminAuth, requireEventAccess);
@@ -111,6 +116,7 @@ export function createApp() {
   app.use('/api/events/:id', eventRegistrationsRouter);
   app.use('/api/events/:id', importRouter);
   app.use('/api/events/:id', projectsRouter);
+  app.use('/api/events/:id', eventSlidesRouter);
   app.use('/api/events/:id', adminRouter);
   app.use('/api/events', requireAdminAuth, eventsRouter);
 
@@ -135,7 +141,8 @@ export function createApp() {
       res.locals.errorCode = 'VALIDATION';
       return res.status(400).json({
         code: 'VALIDATION',
-        message: issue ? `${issue.path.join('.') || 'input'}: ${issue.message}` : 'Invalid input',
+        // Our own checks are written as full sentences; zod's built-in ones need the field's name.
+        message: !issue ? 'Invalid input' : issue.code === 'custom' ? issue.message : `${issue.path.join('.') || 'input'}: ${issue.message}`,
         field: issue?.path.join('.') || undefined,
         requestId,
       });

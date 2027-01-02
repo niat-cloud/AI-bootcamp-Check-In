@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { Award, Project, ProjectRoom } from './types';
+import type { Award, ProjectRoom } from './types';
 
-/** Revealed from third place up, so the room builds up to the winner. */
+/** After the Active Champ, revealed from third place up, so the room builds up to the winner. */
 const ORDER: { award: Award; title: string; medal: string }[] = [
   { award: 'second_runner_up', title: '2nd Runner-up', medal: '🥉' },
   { award: 'runner_up', title: 'Runner-up', medal: '🥈' },
@@ -31,13 +31,17 @@ function Confetti({ count }: { count: number }) {
 }
 
 /**
- * Full-screen winner announcement for the classroom projector: a title card, then 2nd runner-up,
+ * Full-screen winner announcement for the classroom projector: a title card, then the Active Champ, 2nd runner-up,
  * runner-up and winner, one click (or Space / →) at a time. ← goes back, Esc closes.
  */
 export function Announce({ room, prefix, named = false, onClose }: { room: ProjectRoom; prefix: string; named?: boolean; onClose: () => void }) {
-  const reveals = ORDER
-    .map((o) => ({ ...o, project: room.projects.find((p) => p.award === o.award) }))
-    .filter((r): r is typeof r & { project: Project } => Boolean(r.project));
+  const reveals: { title: string; medal: string; name: string; teamName?: string | null; project?: string; people?: string }[] = ORDER.flatMap((o) => {
+    const p = room.projects.find((x) => x.award === o.award);
+    if (!p) return [];
+    const byName = named && p.teamName;
+    return [{ title: o.title, medal: o.medal, name: byName ? p.teamName! : `${prefix} ${p.teamNumber}`, teamName: byName ? null : p.teamName, project: p.projectName, people: p.members.join(' · ') }];
+  });
+  if (room.activeChamp) reveals.unshift({ title: 'Active Champ', medal: '⭐', name: room.activeChamp });
   const [step, setStep] = useState(0); // 0 = title card, 1..n = reveals
 
   useEffect(() => {
@@ -55,7 +59,7 @@ export function Announce({ room, prefix, named = false, onClose }: { room: Proje
   }, [onClose, reveals.length]);
 
   const current = step > 0 ? reveals[step - 1] : null;
-  const isWinner = current?.award === 'winner';
+  const isWinner = current?.title === 'Winner';
   const next = () => setStep((s) => Math.min(s + 1, reveals.length));
 
   return (
@@ -80,17 +84,17 @@ export function Announce({ room, prefix, named = false, onClose }: { room: Proje
           </div>
           <div className="animate-seat-pop mt-4 text-[clamp(4rem,10vw,8rem)] leading-none" aria-hidden>{current.medal}</div>
           <h1 className="animate-seat-pop mt-4 text-[clamp(2.75rem,7.5vw,6.5rem)] font-extrabold leading-none tracking-tight">
-            {named && current.project.teamName ? current.project.teamName : `${prefix} ${current.project.teamNumber}`}
+            {current.name}
           </h1>
-          {current.project.teamName && !named && (
-            <p className="animate-fade-up mt-3 text-[clamp(1.5rem,3.6vw,3rem)] font-extrabold">“{current.project.teamName}”</p>
+          {current.teamName && (
+            <p className="animate-fade-up mt-3 text-[clamp(1.5rem,3.6vw,3rem)] font-extrabold">“{current.teamName}”</p>
           )}
-          <p className="animate-fade-up mt-5 text-[clamp(1.5rem,3.2vw,2.75rem)] font-extrabold text-niat-maroon">{current.project.projectName}</p>
+          {current.project && <p className="animate-fade-up mt-5 text-[clamp(1.5rem,3.2vw,2.75rem)] font-extrabold text-niat-maroon">{current.project}</p>}
           <p className="animate-fade-up mx-auto mt-5 max-w-3xl text-[clamp(1rem,1.8vw,1.5rem)] font-semibold text-niat-text">
-            {current.project.members.join(' · ')}
+            {current.people}
           </p>
           <p className="mt-10 text-sm text-niat-muted">
-            {step < reveals.length ? 'Click or press Space for the next award' : 'Congratulations to every team!'}
+            {step < reveals.length ? 'Click or press Space for the next award' : 'Congratulations to everyone!'}
           </p>
         </div>
       )}

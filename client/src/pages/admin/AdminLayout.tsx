@@ -135,6 +135,12 @@ const locationIcon = (
     <circle cx="12" cy="9.5" r="2.5" />
   </svg>
 );
+const slidesIcon = (
+  <svg className="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
+    <rect x="3" y="4" width="18" height="12" rx="1.5" />
+    <path strokeLinecap="round" strokeLinejoin="round" d="M12 16v4m-4 0h8" />
+  </svg>
+);
 const adminsIcon = (
   <svg className="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
     <path strokeLinecap="round" strokeLinejoin="round" d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6l7-3z" />
@@ -158,6 +164,7 @@ function workspaceSections(user: AdminUser, pendingAdmins: number): NavSection[]
       title: 'Platform',
       items: [
         { to: '/admin/locations', label: 'Locations', icon: locationIcon },
+        { to: '/admin/slides', label: 'Classroom slides', icon: slidesIcon },
         { to: '/admin/admins', label: 'Admins', icon: adminsIcon, badge: pendingAdmins || undefined },
       ],
     });

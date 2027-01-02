@@ -89,6 +89,22 @@ Good to know:
 
 To check or load an exported sheet by hand: `npm run registrations:load -- "path/to/file.tsv"` prints a report and saves nothing; add `--write` to save.
 
+## WhatsApp links and classroom slides
+
+On **Event Setup → Slides**, an admin gives a room's two links, the WhatsApp group and the feedback form, and presses
+**Generate slides**. The room gets its own copy of one master Google Slides deck with the QR codes (made here with the
+open-source `qrcode` library), its name and its submission link. The award slides say "To be announced" until the winners
+and the Active Champ are saved on the Projects page; then the same slides are updated. **Announce winners** reveals them
+full screen straight away, without waiting for the slides.
+
+Google Slides can't be changed by the server directly, so a small script inside the master deck asks the platform what is
+due, does it and reports back. Connect it once: **Platform → Classroom slides**, then
+[`integrations/google-slides`](integrations/google-slides/README.md).
+
+- Slides are kept up to date until the end of the event's day, and left alone after that.
+- The event itself can also have a WhatsApp community link; its QR code can be downloaded on the same card.
+- `server/src/services/slides.ts` decides what each room's slides should show; `Code.gs` only fills in marked places.
+
 ## College events (no check-in)
 
 For a group from one college (for example 200 students who sit in their own classrooms), choose **College event (no check-in)** under *Kind of event* in Event Setup. It is fixed once the event is activated.
