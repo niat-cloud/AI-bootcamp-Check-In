@@ -6,6 +6,7 @@ import { PageHeader, statusBadge, useAdmin, useEventHref } from './AdminLayout';
 import { EventLink } from './EventLink';
 import { Halls } from './Halls';
 import { RoomDialog } from './rooms/RoomDialog';
+import { SlidesCard } from './SlidesCard';
 import type { OverviewRoom } from './rooms/types';
 
 const LETTERS = 'ABCDEFGH'.split('');
@@ -24,6 +25,7 @@ interface FormState {
   slug: string;
   checkinEnabled: boolean;
   submissionMode: 'roster' | 'team_name';
+  whatsappUrl: string;
 }
 
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
@@ -54,6 +56,7 @@ const toForm = (e: EventInfo | null): FormState => ({
   checkinEnabled: e?.checkinEnabled ?? true,
   // A new college event starts with the quickest way: halls + team name.
   submissionMode: e?.submissionMode ?? 'team_name',
+  whatsappUrl: e?.whatsappUrl ?? '',
 });
 
 const toPayload = (f: FormState) => ({
@@ -71,6 +74,7 @@ const toPayload = (f: FormState) => ({
   slug: f.slug.trim().toLowerCase().replace(/^-+|-+$/g, '') || dateSlug(f.date),
   checkinEnabled: f.checkinEnabled,
   submissionMode: f.submissionMode,
+  whatsappUrl: f.whatsappUrl,
 });
 
 /**
@@ -81,6 +85,8 @@ export default function EventSetup({ create = false }: { create?: boolean }) {
   const { event, reload } = useAdmin();
   const navigate = useNavigate();
   const current = create ? null : event;
+  const [roomChanges, setRoomChanges] = useState(0);
+  const onRoomsChanged = () => setRoomChanges((n) => n + 1);
 
   return (
     <div>
@@ -103,8 +109,9 @@ export default function EventSetup({ create = false }: { create?: boolean }) {
         onCancel={create ? () => navigate('/admin') : undefined}
       />
       {current && (!current.checkinEnabled && current.submissionMode === 'team_name'
-        ? <Halls key={current.id} event={current} />
-        : <Rooms key={current.id} event={current} />)}
+        ? <Halls key={current.id} event={current} onChanged={onRoomsChanged} />
+        : <Rooms key={current.id} event={current} onChanged={onRoomsChanged} />)}
+      {current && <SlidesCard key={`slides-${current.id}`} event={current} changes={roomChanges} />}
       {current && <StatusActions event={current} onChanged={reload} />}
     </div>
   );
@@ -177,9 +184,10 @@ function EventForm({ event, onSaved, onCancel }: { event: EventInfo | null; onSa
     setBusy(true);
     setMessage(null);
     try {
-      const saved = event
+      const saved: EventInfo = event
         ? await api<EventInfo>(`/events/${event.id}`, { method: 'PATCH', body: toPayload(form) })
         : await api<EventInfo>('/events', { body: toPayload(form) });
+      setForm((f) => ({ ...f, whatsappUrl: saved.whatsappUrl ?? '' })); // tidied by the server
       setMessage({ ok: true, text: 'Saved.' });
       await onSaved(saved);
     } catch (err) {
@@ -240,12 +248,16 @@ function EventForm({ event, onSaved, onCancel }: { event: EventInfo | null; onSa
         <label><span className="label">Date</span>{input('date', { type: 'date', required: true })}</label>
         <label><span className="label">Time</span>{input('time', { type: 'time' })}</label>
         <label><span className="label">Expected students</span>{input('expectedStudents', { type: 'number', min: 0 })}</label>
+        <label className="sm:col-span-2 lg:col-span-3"><span className="label">WhatsApp community link</span>
+          {input('whatsappUrl', { placeholder: 'https://chat.whatsapp.com/…', maxLength: 500, spellCheck: false, autoComplete: 'off' })}
+          <span className="mt-1 block text-xs text-niat-muted">Optional, for the whole event. Its QR code appears below. Each room’s own group link goes with its slides.</span>
+        </label>
       </div>
 
       <h2 className="mt-8 text-lg font-semibold">Location &amp; public link</h2>
       {seatingLocked && <p className="mt-1 text-sm text-amber-700">The location and link are fixed once the event is activated, so printed QR codes keep working.</p>}
       <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <label>
+        <label className="min-w-0">
           <span className="label">Location</span>
           <select className="input" value={form.locationId} onChange={(e) => update('locationId', e.target.value)} disabled={locked || seatingLocked} required>
             <option value="">Choose a location…</option>
@@ -256,7 +268,7 @@ function EventForm({ event, onSaved, onCancel }: { event: EventInfo | null; onSa
           )}
           {locations.length === 0 && <span className="mt-1 block text-xs text-niat-muted">No locations available. The super admin adds locations under Platform → Locations.</span>}
         </label>
-        <label className="sm:col-span-2 lg:col-span-3">
+        <label className="min-w-0 sm:col-span-2 lg:col-span-3">
           <span className="label">Link</span>
           <div className={`flex items-center overflow-hidden rounded-xl border border-niat-line bg-white focus-within:border-niat-maroon ${locked || seatingLocked ? 'opacity-60' : ''}`}>
             <span className="shrink-0 truncate border-r border-niat-line bg-niat-warm-white px-3 py-2.5 font-mono text-sm text-niat-muted">
@@ -311,7 +323,7 @@ function EventForm({ event, onSaved, onCancel }: { event: EventInfo | null; onSa
   );
 }
 
-function Rooms({ event }: { event: EventInfo }) {
+function Rooms({ event, onChanged }: { event: EventInfo; onChanged: () => void }) {
   const href = useEventHref();
   const [rooms, setRooms] = useState<Room[]>([]);
   const [dialog, setDialog] = useState<{ room?: Room } | null>(null);
@@ -336,6 +348,7 @@ function Rooms({ event }: { event: EventInfo }) {
       setMessage({ ok: false, text: (err as Error).message });
     }
     await load();
+    onChanged();
   };
 
   const totalCapacity = rooms.filter((r) => r.isActive !== false).reduce((s, r) => s + r.capacity, 0);
@@ -453,7 +466,7 @@ function Rooms({ event }: { event: EventInfo }) {
           roomCount={rooms.length}
           room={dialog.room as OverviewRoom | undefined}
           onClose={() => setDialog(null)}
-          onSaved={(text) => { setDialog(null); setMessage({ ok: true, text }); load(); }}
+          onSaved={(text) => { setDialog(null); setMessage({ ok: true, text }); load(); onChanged(); }}
         />
       )}
     </div>

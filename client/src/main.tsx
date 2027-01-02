@@ -12,6 +12,7 @@ const Signup = lazy(() => import('./pages/admin/Signup'));
 const CheckIn = lazy(() => import('./pages/checkin/CheckIn'));
 const Overview = lazy(() => import('./pages/admin/Overview'));
 const Locations = lazy(() => import('./pages/admin/Locations'));
+const ClassroomSlides = lazy(() => import('./pages/admin/ClassroomSlides'));
 const Admins = lazy(() => import('./pages/admin/Admins'));
 const Dashboard = lazy(() => import('./pages/admin/Dashboard'));
 const EventSetup = lazy(() => import('./pages/admin/EventSetup'));
@@ -40,6 +41,7 @@ createRoot(document.getElementById('root')!).render(
             <Route path="overview" element={<Overview />} />
             <Route path="registrations" element={<Registrations />} />
             <Route path="locations" element={<Locations />} />
+            <Route path="slides" element={<ClassroomSlides />} />
             <Route path="admins" element={<Admins />} />
             {/* Layer 3: inside one event. */}
             <Route path="events/:eventId">

@@ -608,9 +608,9 @@ function rankRoom(projects: ProjectRow[]) {
 
 export async function projectsOverview(eventId: number, prefix: string, college = false, teamName = false) {
   const [{ rows: rooms }, { rows: teams }, { rows: subs }, { rows: roster }] = await Promise.all([
-    pool.query<{ id: number; name: string; status: ProjectsStatus; deadline: string | null; resultsLockedAt: string | null }>(
-      `SELECT id, name, projects_status AS status, projects_deadline AS deadline, results_locked_at AS "resultsLockedAt"
-       FROM rooms WHERE event_id = $1 AND is_active ORDER BY priority`,
+    pool.query<{ id: number; name: string; status: ProjectsStatus; deadline: string | null; resultsLockedAt: string | null; activeChamp: string | null }>(
+      `SELECT id, name, projects_status AS status, projects_deadline AS deadline, results_locked_at AS "resultsLockedAt",
+         active_champ AS "activeChamp" FROM rooms WHERE event_id = $1 AND is_active ORDER BY priority`,
       [eventId],
     ),
     pool.query(
@@ -847,8 +847,10 @@ export const awardsInput = z.object({
   runner_up: z.number().int().positive().nullable(),
   second_runner_up: z.number().int().positive().nullable(),
 });
+/** One student's name. Left out: unchanged. */
+export const activeChampInput = z.string().trim().max(80).nullable().optional();
 
-export async function setAwards(eventId: number, roomId: number, v: z.infer<typeof awardsInput>, actor: string) {
+export async function setAwards(eventId: number, roomId: number, v: z.infer<typeof awardsInput>, actor: string, activeChamp?: string | null) {
   const picks = Object.entries(v).filter(([, id]) => id !== null) as [string, number][];
   if (new Set(picks.map(([, id]) => id)).size !== picks.length) throw badRequest('Each team can get only one award.');
   return withTransaction(async (client) => {
@@ -866,6 +868,7 @@ export async function setAwards(eventId: number, roomId: number, v: z.infer<type
     for (const [award, id] of picks) {
       await client.query('UPDATE project_submissions SET award = $2, reviewed_by = $3, reviewed_at = now() WHERE id = $1', [id, award, actor]);
     }
+    if (activeChamp !== undefined) await client.query('UPDATE rooms SET active_champ = $2, updated_at = now() WHERE id = $1', [roomId, activeChamp || null]);
     return { ok: true };
   });
 }

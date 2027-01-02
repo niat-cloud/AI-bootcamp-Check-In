@@ -171,6 +171,8 @@ export interface EventInfo {
   submissionMode: 'roster' | 'team_name';
   /** The event lists its city's registrations by itself. */
   autoRegistrations: boolean;
+  /** The WhatsApp community for the whole event. */
+  whatsappUrl: string | null;
   participantCount?: number;
   checkedInCount?: number;
   locationId: number | null;

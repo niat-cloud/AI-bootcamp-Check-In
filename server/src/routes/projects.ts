@@ -5,7 +5,7 @@ import { audit } from '../lib/audit.js';
 import { adminOf } from '../lib/auth.js';
 import { notFound } from '../lib/errors.js';
 import {
-  awardsInput, deleteSubmission, evaluateNext, projectsOverview, requeueSubmission, reviewInput, reviewSubmission, screenshotOf,
+  activeChampInput, awardsInput, deleteSubmission, evaluateNext, projectsOverview, requeueSubmission, reviewInput, reviewSubmission, screenshotOf,
   setAwards, setResultsLock, setRoomsStatus,
 } from '../services/projects.js';
 import { loadEvent } from './events.js';
@@ -57,8 +57,9 @@ projectsRouter.patch('/projects/:submissionId', async (req, res) => {
 
 projectsRouter.post('/projects/rooms/:roomId/awards', async (req, res) => {
   const v = awardsInput.parse(req.body);
-  const result = await setAwards(eventIdOf(req), Number(req.params.roomId), v, actorOf(req));
-  await audit(req, 'project.awards', { eventId: eventIdOf(req), target: `room:${req.params.roomId}`, details: v });
+  const activeChamp = activeChampInput.parse(req.body.activeChamp);
+  const result = await setAwards(eventIdOf(req), Number(req.params.roomId), v, actorOf(req), activeChamp);
+  await audit(req, 'project.awards', { eventId: eventIdOf(req), target: `room:${req.params.roomId}`, details: { ...v, activeChamp } });
   res.json(result);
 });
 

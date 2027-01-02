@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, downloadFile, publicUrl, type ApiError } from '../../lib/api';
 import { NoEvent, PageHeader, useAdmin } from './AdminLayout';
 import { Announce } from './projects/Announce';
+import { WinnersOnSlides } from './SlidesCard';
 import { Leaderboard } from './projects/Leaderboard';
 import { Present } from './projects/Present';
 import { ProjectDrawer } from './projects/ProjectDrawer';
@@ -172,6 +173,8 @@ function RoomPanel({ room, data, eventId, prefix, canPresent, onPresent, onAnnou
     for (const p of room.projects) if (p.award) a[p.award] = p.id;
     return a;
   });
+  const [activeChamp, setActiveChamp] = useState(room.activeChamp ?? '');
+  const anySaved = Boolean(room.activeChamp) || room.projects.some((p) => p.award);
   const ranked = room.projects.filter((p) => p.rank !== null);
   const fillTop3 = () => setAwards({ winner: ranked[0]?.id ?? null, runner_up: ranked[1]?.id ?? null, second_runner_up: ranked[2]?.id ?? null });
 
@@ -239,7 +242,7 @@ function RoomPanel({ room, data, eventId, prefix, canPresent, onPresent, onAnnou
       <div className="card">
         <h3 className="font-bold">Winners for {room.name}</h3>
         <p className="text-sm text-niat-muted">The top {SHORTLIST_SIZE} are highlighted above. Review them, then choose the winners.</p>
-        <div className="mt-3 grid gap-3 sm:grid-cols-3">
+        <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {AWARDS.map((a) => (
             <label key={a.key} className="text-sm"><span className="label">{a.label}</span>
               <select className="input" disabled={locked} value={awards[a.key] ?? ''} onChange={(e) => setAwards({ ...awards, [a.key]: e.target.value ? Number(e.target.value) : null })}>
@@ -248,18 +251,23 @@ function RoomPanel({ room, data, eventId, prefix, canPresent, onPresent, onAnnou
               </select>
             </label>
           ))}
+          <label className="text-sm"><span className="label">Active Champ</span>
+            <input className="input" disabled={locked} value={activeChamp} onChange={(e) => setActiveChamp(e.target.value)} placeholder="Student’s name" maxLength={80} autoComplete="off" />
+          </label>
         </div>
         <div className="mt-3 flex flex-wrap gap-2">
           {!locked && <button className="btn-secondary py-2 text-sm" onClick={fillTop3}>Fill from top 3</button>}
-          {!locked && <button className="btn-primary py-2 text-sm" onClick={() => run(() => api(`/events/${eventId}/projects/rooms/${room.id}/awards`, { body: awards }), 'Winners saved')}>Save winners</button>}
-          <button className="btn-primary py-2 text-sm" disabled={!room.projects.some((p) => p.award)} onClick={onAnnounce}
-            title={room.projects.some((p) => p.award) ? 'Reveal the winners on the projector' : 'Save the winners first'}>
+          {!locked && <button className="btn-primary py-2 text-sm" onClick={() => run(() => api(`/events/${eventId}/projects/rooms/${room.id}/awards`, { body: { ...awards, activeChamp } }), 'Winners saved')}>Save winners</button>}
+          <button className="btn-primary py-2 text-sm" disabled={!anySaved} onClick={onAnnounce}
+            title={anySaved ? 'Reveal the winners on the projector' : 'Save the winners first'}>
             🏆 Announce winners
           </button>
           <button className="btn-secondary py-2 text-sm" onClick={() => run(() => api(`/events/${eventId}/projects/rooms/${room.id}/lock`, { body: { locked: !locked } }), locked ? 'Results unlocked' : 'Results locked')}>
             {locked ? 'Unlock results' : 'Lock results'}
           </button>
         </div>
+        <WinnersOnSlides eventId={eventId} roomId={room.id}
+          saved={[room.activeChamp, ...room.projects.filter((p) => p.award).map((p) => `${p.award}:${p.id}`).sort()].filter(Boolean).join()} />
       </div>
     </div>
   );
